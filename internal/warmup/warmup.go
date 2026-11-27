@@ -7,9 +7,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"net"
-	"net/url"
-	"os"
-	"path/filepath"
 	"time"
 
 	"github.com/AlexKrupa/kotlin-lsp-android/internal/lsp"
@@ -34,7 +31,7 @@ func Run(conn net.Conn, root string, projects []lsp.Project, timeout time.Durati
 	if err := conn.SetDeadline(time.Now().Add(timeout)); err != nil {
 		return fmt.Errorf("set deadline for the warm-up of %s: %w", root, err)
 	}
-	initialize, err := initializeRequest(root, projects)
+	initialize, err := lsp.InitializeRequest(initializeID, root, projects)
 	if err != nil {
 		return err
 	}
@@ -67,25 +64,6 @@ func Run(conn net.Conn, root string, projects []lsp.Project, timeout time.Durati
 			return fmt.Errorf("answer %s for %s: %w", message.Method, root, err)
 		}
 	}
-}
-
-func initializeRequest(root string, projects []lsp.Project) ([]byte, error) {
-	uri := (&url.URL{Scheme: "file", Path: root}).String()
-	body, err := json.Marshal(map[string]any{
-		"jsonrpc": "2.0",
-		"id":      initializeID,
-		"method":  "initialize",
-		"params": map[string]any{
-			"processId":        os.Getpid(),
-			"rootUri":          uri,
-			"workspaceFolders": []map[string]string{{"uri": uri, "name": filepath.Base(root)}},
-			"capabilities":     map[string]any{"window": map[string]any{"workDoneProgress": true}},
-		},
-	})
-	if err != nil {
-		return nil, fmt.Errorf("encode initialize for %s: %w", root, err)
-	}
-	return lsp.RewriteInitialize(body, root, projects)
 }
 
 // workspace/configuration needs one result for each item.

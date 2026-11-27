@@ -3,6 +3,9 @@ package lsp
 import (
 	"encoding/json"
 	"fmt"
+	"net/url"
+	"os"
+	"path/filepath"
 )
 
 // Project is an entry of the initializationOptions.projects list of kotlin-lsp.
@@ -61,6 +64,25 @@ func RewriteInitialize(body []byte, root string, projects []Project) ([]byte, er
 		return nil, fmt.Errorf("encode params: %w", err)
 	}
 	return json.Marshal(message)
+}
+
+func InitializeRequest(id int, root string, projects []Project) ([]byte, error) {
+	uri := (&url.URL{Scheme: "file", Path: root}).String()
+	body, err := json.Marshal(map[string]any{
+		"jsonrpc": "2.0",
+		"id":      id,
+		"method":  "initialize",
+		"params": map[string]any{
+			"processId":        os.Getpid(),
+			"rootUri":          uri,
+			"workspaceFolders": []map[string]string{{"uri": uri, "name": filepath.Base(root)}},
+			"capabilities":     map[string]any{"window": map[string]any{"workDoneProgress": true}},
+		},
+	})
+	if err != nil {
+		return nil, fmt.Errorf("encode initialize for %s: %w", root, err)
+	}
+	return RewriteInitialize(body, root, projects)
 }
 
 func decodeObject(raw json.RawMessage, name string) (map[string]json.RawMessage, error) {

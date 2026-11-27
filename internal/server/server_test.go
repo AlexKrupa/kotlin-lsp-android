@@ -267,6 +267,78 @@ func TestCheckWatcherFindsFailureAcrossReadParts(t *testing.T) {
 	}
 }
 
+const initializeRequest = `{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}`
+
+func shortIndexTimeout(t *testing.T) {
+	defaultTimeout := indexTimeout
+	indexTimeout = time.Second
+	t.Cleanup(func() { indexTimeout = defaultTimeout })
+}
+
+func TestIndexDirReturnsFolderAndStopsServer(t *testing.T) {
+	cacheDir := newCacheDir(t)
+
+	indexDir, err := IndexDir(os.TempDir(), cacheDir, os.Environ(), []byte(initializeRequest))
+
+	if err != nil {
+		t.Fatalf("IndexDir returned error: %v", err)
+	}
+	if want := filepath.Join(cacheDir, "workspaces", "key"); indexDir != want {
+		t.Fatalf("IndexDir = %s, want %s", indexDir, want)
+	}
+	if Runs(cacheDir) {
+		t.Fatal("server process still runs after IndexDir")
+	}
+}
+
+func TestIndexDirFailsWithoutLine(t *testing.T) {
+	shortIndexTimeout(t)
+	cacheDir := newCacheDir(t)
+
+	_, err := IndexDir(os.TempDir(), cacheDir, append(os.Environ(), "FAKE_SERVER_NO_INDEX=1"), []byte(initializeRequest))
+
+	if err == nil {
+		t.Fatal("IndexDir returned no error")
+	}
+	if serverRuns(cacheDir) {
+		t.Fatal("server still runs after IndexDir")
+	}
+}
+
+func TestIndexDirFailsAfterWatcherFailure(t *testing.T) {
+	cacheDir := newCacheDir(t)
+
+	_, err := IndexDir(os.TempDir(), cacheDir, append(os.Environ(), "FAKE_SERVER_WATCHER_FAILURE=1"), []byte(initializeRequest))
+
+	if err == nil || !strings.Contains(err.Error(), "macOS allows 1024 file event (FSEvents) clients") {
+		t.Fatalf("IndexDir error = %v, want the error of CheckWatcher", err)
+	}
+	if serverRuns(cacheDir) {
+		t.Fatal("server still runs after IndexDir")
+	}
+}
+
+func TestLoggedIndexDirReadsLine(t *testing.T) {
+	cacheDir := t.TempDir()
+	content := "2026-11-27 23:39:06,324 [   37]   INFO - #c.i.l.s.w.ServerClasspathRootsKt - Server class path roots: 445\n" +
+		"2026-11-27 23:39:06,390 [  242]   INFO - #c.i.l.s.w.LsWorkspaceKt - Index directory: /caches/workspaces/d35e/index/kotlin-server\n"
+	if err := os.WriteFile(filepath.Join(cacheDir, "server.log"), []byte(content), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	indexDir, found := LoggedIndexDir(cacheDir)
+
+	if !found || indexDir != "/caches/workspaces/d35e" {
+		t.Fatalf("LoggedIndexDir = %q, %v, want /caches/workspaces/d35e, true", indexDir, found)
+	}
+}
+
+func TestLoggedIndexDirWithoutLog(t *testing.T) {
+	if indexDir, found := LoggedIndexDir(t.TempDir()); found {
+		t.Fatalf("LoggedIndexDir = %q, true, want false", indexDir)
+	}
+}
+
 // envValue returns the value of the last entry for name, and whether one exists.
 func envValue(env []string, name string) (string, bool) {
 	value, found := "", false

@@ -2,6 +2,7 @@ package lsp
 
 import (
 	"encoding/json"
+	"strings"
 	"testing"
 )
 
@@ -129,5 +130,22 @@ func TestRewriteInitializeKeepsClientRootPath(t *testing.T) {
 	params := objectOf(t, objectOf(t, rewritten)["params"])
 	if string(params["rootPath"]) != `"/client"` {
 		t.Fatalf("rootPath = %s, want \"/client\"", params["rootPath"])
+	}
+}
+
+func TestInitializeRequestAddsProjects(t *testing.T) {
+	body, err := InitializeRequest(1, "/src/app", []Project{{Type: "jsonFile", Path: "file:///cache/workspace.json"}})
+
+	if err != nil {
+		t.Fatalf("InitializeRequest returned error: %v", err)
+	}
+	if method := string(objectOf(t, body)["method"]); method != `"initialize"` {
+		t.Fatalf("method = %s, want initialize", method)
+	}
+	params := string(objectOf(t, body)["params"])
+	for _, want := range []string{`"rootUri":"file:///src/app"`, `"rootPath":"/src/app"`, `"uri":"file:///src/app"`, `"path":"file:///cache/workspace.json"`} {
+		if !strings.Contains(params, want) {
+			t.Fatalf("initialize params %s do not contain %s", params, want)
+		}
 	}
 }

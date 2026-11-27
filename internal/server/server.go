@@ -1,6 +1,7 @@
 package server
 
 import (
+	"bufio"
 	"bytes"
 	"errors"
 	"fmt"
@@ -17,6 +18,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/AlexKrupa/kotlin-lsp-android/internal/lsp"
 	"github.com/AlexKrupa/kotlin-lsp-android/internal/properties"
 	"github.com/AlexKrupa/kotlin-lsp-android/internal/root"
 )
@@ -30,8 +32,18 @@ const (
 // The text of kotlin-lsp 271. A server with this failure answers initialize, but no later request.
 const watcherFailure = "FileWatcherException"
 
-// startTimeout is a variable so that tests can make it shorter.
-var startTimeout = 300 * time.Second
+// The timeouts are variables so that tests can make them shorter.
+var (
+	startTimeout = 300 * time.Second
+	indexTimeout = 30 * time.Second
+)
+
+// kotlin-lsp logs the index folder of a workspace in the format of build 271:
+// `Index directory: <index folder>/index/kotlin-server`.
+const (
+	indexLinePrefix = "Index directory: "
+	indexLineSuffix = "/index/kotlin-server"
+)
 
 // Env gives the environment of the server and of Gradle. The heap applies only to the server.
 func Env(cacheDir, scriptPath string, read properties.Properties) []string {
@@ -226,8 +238,72 @@ func Stop(cacheDir string) error {
 	}
 }
 
-// CheckWatcher stops a server that logged a file watcher failure. Such a server stays up, so each
-// next client would connect to it and get no answers.
+// IndexDir starts a server of root, sends initialize, and returns the index folder from server.log.
+// It stops the server before it returns. The caller holds the start lock.
+func IndexDir(root, cacheDir string, env []string, initialize []byte) (indexDir string, err error) {
+	conn, err := start(root, cacheDir, env)
+	if err != nil {
+		return "", err
+	}
+	defer func() { err = errors.Join(err, conn.Close(), Stop(cacheDir), waitForExit(cacheDir)) }()
+	if err := lsp.WriteMessage(conn, initialize); err != nil {
+		return "", fmt.Errorf("send initialize for %s: %w", root, err)
+	}
+
+	deadline := time.Now().Add(indexTimeout)
+	for {
+		indexDir, found := LoggedIndexDir(cacheDir)
+		// The check comes after the read, so that it sees a failure that the server logged before
+		// the index line.
+		if err := CheckWatcher(cacheDir); err != nil {
+			return "", err
+		}
+		if found {
+			return indexDir, nil
+		}
+		if time.Now().After(deadline) {
+			return "", fmt.Errorf("server for %s logs no index folder after %s, see %s", root, indexTimeout, filepath.Join(cacheDir, "server.log"))
+		}
+		time.Sleep(pollInterval)
+	}
+}
+
+// A server can still write its index after its port closes.
+func waitForExit(cacheDir string) error {
+	deadline := time.Now().Add(stopTimeout)
+	for Runs(cacheDir) {
+		if time.Now().After(deadline) {
+			return fmt.Errorf("server of %s still runs %s after its stop", cacheDir, stopTimeout)
+		}
+		time.Sleep(pollInterval)
+	}
+	return nil
+}
+
+// LoggedIndexDir returns the index folder of the first index line of server.log.
+func LoggedIndexDir(cacheDir string) (string, bool) {
+	file, err := os.Open(filepath.Join(cacheDir, "server.log"))
+	if err != nil {
+		return "", false
+	}
+	defer file.Close()
+	reader := bufio.NewReader(file)
+	for {
+		line, err := reader.ReadString('\n')
+		if _, path, found := strings.Cut(line, indexLinePrefix); found {
+			// A line that the server still writes has no suffix yet.
+			if indexDir, found := strings.CutSuffix(strings.TrimSpace(path), indexLineSuffix); found {
+				return indexDir, true
+			}
+		}
+		if err != nil {
+			return "", false
+		}
+	}
+}
+
+// CheckWatcher stops a server that logged a file watcher failure, because such a server stays up
+// and answers no request of the next clients.
 func CheckWatcher(cacheDir string) error {
 	logPath := filepath.Join(cacheDir, "server.log")
 	failed, err := logContains(logPath, watcherFailure)
