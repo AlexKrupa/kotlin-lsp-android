@@ -9,6 +9,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/AlexKrupa/kotlin-lsp-android/internal/lsp"
@@ -34,6 +35,8 @@ func TestMain(m *testing.M) {
 	os.Exit(code)
 }
 
+func noCheck() error { return nil }
+
 func TestProxyRewritesInitializeAndCopiesBothWays(t *testing.T) {
 	cacheDir := t.TempDir()
 	conn, err := server.Ensure(os.TempDir(), cacheDir, os.Environ(), func() {})
@@ -45,7 +48,9 @@ func TestProxyRewritesInitializeAndCopiesBothWays(t *testing.T) {
 	fromProxy, clientOut := io.Pipe()
 	projects := []lsp.Project{{Type: "gradle", Path: "file:///project"}}
 	result := make(chan error, 1)
-	go func() { result <- Run(clientIn, clientOut, conn, "/project", projects, make(chan struct{}, 1)) }()
+	go func() {
+		result <- Run(clientIn, clientOut, conn, "/project", projects, make(chan struct{}, 1), noCheck)
+	}()
 	replies := bufio.NewReader(fromProxy)
 
 	initialize := `{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}`
@@ -100,7 +105,7 @@ func TestProxyReportsServerClose(t *testing.T) {
 	clientIn, toProxy := io.Pipe()
 	defer toProxy.Close()
 	result := make(chan error, 1)
-	go func() { result <- Run(clientIn, io.Discard, conn, "/project", nil, make(chan struct{}, 1)) }()
+	go func() { result <- Run(clientIn, io.Discard, conn, "/project", nil, make(chan struct{}, 1), noCheck) }()
 
 	if err := server.Stop(cacheDir); err != nil {
 		t.Fatalf("Stop returned error: %v", err)
@@ -121,7 +126,7 @@ func TestProxySignalsFailedImportAndCopiesMessage(t *testing.T) {
 	clientIn, toProxy := io.Pipe()
 	fromProxy, clientOut := io.Pipe()
 	failures := make(chan struct{}, 1)
-	go Run(clientIn, clientOut, conn, "/project", nil, failures)
+	go Run(clientIn, clientOut, conn, "/project", nil, failures, noCheck)
 	replies := bufio.NewReader(fromProxy)
 	if err := lsp.WriteMessage(toProxy, []byte(`{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}`)); err != nil {
 		t.Fatalf("write initialize: %v", err)
@@ -144,5 +149,45 @@ func TestProxySignalsFailedImportAndCopiesMessage(t *testing.T) {
 	case <-failures:
 	default:
 		t.Fatal("no failure signal after the import error message")
+	}
+}
+
+func TestProxyStopsAfterFailedCheck(t *testing.T) {
+	cacheDir := t.TempDir()
+	conn, err := server.Ensure(os.TempDir(), cacheDir, os.Environ(), func() {})
+	if err != nil {
+		t.Fatalf("Ensure returned error: %v", err)
+	}
+	t.Cleanup(func() { server.Stop(cacheDir) })
+	clientIn, toProxy := io.Pipe()
+	defer toProxy.Close()
+	fromProxy, clientOut := io.Pipe()
+	result := make(chan error, 1)
+	check := func() error { return errors.New("watcher") }
+	go func() { result <- Run(clientIn, clientOut, conn, "/project", nil, make(chan struct{}, 1), check) }()
+
+	if err := lsp.WriteMessage(toProxy, []byte(`{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}`)); err != nil {
+		t.Fatalf("write initialize: %v", err)
+	}
+	reply, err := lsp.ReadMessage(bufio.NewReader(fromProxy))
+
+	if err != nil {
+		t.Fatalf("read client message: %v", err)
+	}
+	var message struct {
+		Method string `json:"method"`
+		Params struct {
+			Type    int    `json:"type"`
+			Message string `json:"message"`
+		} `json:"params"`
+	}
+	if err := json.Unmarshal(reply, &message); err != nil {
+		t.Fatalf("invalid client message %s: %v", reply, err)
+	}
+	if message.Method != "window/showMessage" || message.Params.Type != 1 || message.Params.Message != "kotlin-lsp-android: watcher" {
+		t.Fatalf("client message = %s, want a window/showMessage error with the text kotlin-lsp-android: watcher", reply)
+	}
+	if err := <-result; err == nil || !strings.Contains(err.Error(), "watcher") {
+		t.Fatalf("Run returned %v, want the check error", err)
 	}
 }

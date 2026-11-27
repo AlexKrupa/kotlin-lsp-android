@@ -3,6 +3,7 @@ package warmup
 import (
 	"bufio"
 	"encoding/json"
+	"errors"
 	"net"
 	"strings"
 	"testing"
@@ -54,7 +55,7 @@ func (server *fakeServer) send(body string) {
 func run(conn net.Conn, root string, timeout time.Duration) chan error {
 	done := make(chan error, 1)
 	projects := []lsp.Project{{Type: "jsonFile", Path: "file:///cache/workspace.json"}}
-	go func() { done <- Run(conn, root, projects, timeout) }()
+	go func() { done <- Run(conn, root, projects, timeout, func() error { return nil }) }()
 	return done
 }
 
@@ -118,5 +119,27 @@ func TestRunFailsAfterTimeout(t *testing.T) {
 		}
 	case <-time.After(5 * time.Second):
 		t.Fatal("Run still waits after the timeout")
+	}
+}
+
+func TestRunFailsAfterFailedCheck(t *testing.T) {
+	server, conn := newFakeServer(t)
+	done := make(chan error, 1)
+	check := func() error { return errors.New("watcher") }
+	go func() { done <- Run(conn, "/src/app", nil, time.Minute, check) }()
+	server.read()
+
+	server.send(`{"jsonrpc":"2.0","id":1,"result":{"capabilities":{}}}`)
+
+	select {
+	case err := <-done:
+		if err == nil || err.Error() != "watcher" {
+			t.Fatalf("Run error = %v, want the check error", err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("Run still waits after the failed check")
+	}
+	if body, err := lsp.ReadMessage(server.reader); err == nil {
+		t.Fatalf("Run sent %s after the failed check, want no message", body)
 	}
 }

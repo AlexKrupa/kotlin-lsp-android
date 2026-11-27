@@ -1,8 +1,10 @@
 package server
 
 import (
+	"bytes"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"maps"
 	"net"
@@ -24,6 +26,9 @@ const (
 	pollInterval  = 100 * time.Millisecond
 	stopTimeout   = 30 * time.Second
 )
+
+// The text of kotlin-lsp 271. A server with this failure answers initialize, but no later request.
+const watcherFailure = "FileWatcherException"
 
 // startTimeout is a variable so that tests can make it shorter.
 var startTimeout = 300 * time.Second
@@ -218,6 +223,45 @@ func Stop(cacheDir string) error {
 			return fmt.Errorf("server %d of %s still listens on port %s after %s", pid, cacheDir, port, stopTimeout)
 		}
 		time.Sleep(pollInterval)
+	}
+}
+
+// CheckWatcher stops a server that logged a file watcher failure. Such a server stays up, so each
+// next client would connect to it and get no answers.
+func CheckWatcher(cacheDir string) error {
+	logPath := filepath.Join(cacheDir, "server.log")
+	failed, err := logContains(logPath, watcherFailure)
+	if err != nil || !failed {
+		return err
+	}
+	failure := fmt.Errorf("the server cannot watch files. macOS allows 1024 file event (FSEvents) clients, and all are in use. "+
+		"Stop unused watchers, for example `git fsmonitor--daemon` (`pgrep -fl fsmonitor--daemon`), then start the client again. See %s.", logPath)
+	return errors.Join(failure, Stop(cacheDir))
+}
+
+func logContains(path, text string) (bool, error) {
+	file, err := os.Open(path)
+	if err != nil {
+		return false, fmt.Errorf("open server log %s: %w", path, err)
+	}
+	defer file.Close()
+	// The search reads the log in parts, because the log of an import grows to gigabytes.
+	buffer := make([]byte, 1<<20)
+	keptSize := 0
+	for {
+		readSize, err := file.Read(buffer[keptSize:])
+		window := buffer[:keptSize+readSize]
+		if bytes.Contains(window, []byte(text)) {
+			return true, nil
+		}
+		if err == io.EOF {
+			return false, nil
+		}
+		if err != nil {
+			return false, fmt.Errorf("read server log %s: %w", path, err)
+		}
+		// The text can start in one part and end in the next.
+		keptSize = copy(buffer, window[len(window)-min(len(window), len(text)-1):])
 	}
 }
 

@@ -2,6 +2,8 @@ package proxy
 
 import (
 	"bufio"
+	"bytes"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -14,17 +16,21 @@ import (
 var ErrServerClosed = errors.New("the server closed the connection")
 
 // Run copies messages between the client and the server. After a failed Gradle import, it sends
-// to failures without a wait.
-func Run(clientIn io.Reader, clientOut io.Writer, conn net.Conn, root string, projects []lsp.Project, failures chan<- struct{}) error {
+// to failures without a wait. At the initialize response, it calls check. If check fails, Run
+// sends the error to the client and ends.
+func Run(clientIn io.Reader, clientOut io.Writer, conn net.Conn, root string, projects []lsp.Project, failures chan<- struct{}, check func() error) error {
 	defer conn.Close()
 	done := make(chan error, 2)
-	go func() { done <- copyToServer(clientIn, conn, root, projects) }()
-	go func() { done <- copyToClient(conn, clientOut, failures) }()
+	initializeIDs := make(chan json.RawMessage, 1)
+	go func() { done <- copyToServer(clientIn, conn, root, projects, initializeIDs) }()
+	go func() { done <- copyToClient(conn, clientOut, failures, initializeIDs, check) }()
 	return <-done
 }
 
-func copyToClient(conn net.Conn, clientOut io.Writer, failures chan<- struct{}) error {
+func copyToClient(conn net.Conn, clientOut io.Writer, failures chan<- struct{}, initializeIDs <-chan json.RawMessage, check func() error) error {
 	reader := bufio.NewReader(conn)
+	var initializeID json.RawMessage
+	checked := false
 	for {
 		body, err := lsp.ReadMessage(reader)
 		if err == io.EOF {
@@ -32,6 +38,21 @@ func copyToClient(conn net.Conn, clientOut io.Writer, failures chan<- struct{}) 
 		}
 		if err != nil {
 			return fmt.Errorf("read server message: %w", err)
+		}
+		if !checked {
+			// The ID is here before the response, because copyToServer sends it before the request.
+			if initializeID == nil {
+				select {
+				case initializeID = <-initializeIDs:
+				default:
+				}
+			}
+			if initializeID != nil && bytes.Equal(messageID(body), initializeID) {
+				checked = true
+				if err := check(); err != nil {
+					return errors.Join(err, lsp.WriteErrorMessage(clientOut, "kotlin-lsp-android: "+err.Error()))
+				}
+			}
 		}
 		if lsp.ImportFailed(body) {
 			select {
@@ -45,7 +66,7 @@ func copyToClient(conn net.Conn, clientOut io.Writer, failures chan<- struct{}) 
 	}
 }
 
-func copyToServer(clientIn io.Reader, conn net.Conn, root string, projects []lsp.Project) error {
+func copyToServer(clientIn io.Reader, conn net.Conn, root string, projects []lsp.Project, initializeIDs chan<- json.RawMessage) error {
 	reader := bufio.NewReader(clientIn)
 	// Only the first message of a client is the initialize request, so later bodies need no decode.
 	rewritten := false
@@ -62,9 +83,21 @@ func copyToServer(clientIn io.Reader, conn net.Conn, root string, projects []lsp
 				return err
 			}
 			rewritten = true
+			initializeIDs <- messageID(body)
 		}
 		if err := lsp.WriteMessage(conn, body); err != nil {
 			return fmt.Errorf("send client message to server: %w", err)
 		}
 	}
+}
+
+// messageID returns the ID of a message, or nil for a notification or invalid JSON.
+func messageID(body []byte) json.RawMessage {
+	var message struct {
+		ID json.RawMessage `json:"id"`
+	}
+	if err := json.Unmarshal(body, &message); err != nil {
+		return nil
+	}
+	return message.ID
 }

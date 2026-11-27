@@ -28,7 +28,8 @@ type serverMessage struct {
 	} `json:"params"`
 }
 
-func Run(conn net.Conn, root string, projects []lsp.Project, timeout time.Duration) error {
+// Run calls check at the initialize response, before the initialized notification.
+func Run(conn net.Conn, root string, projects []lsp.Project, timeout time.Duration, check func() error) error {
 	defer conn.Close()
 	if err := conn.SetDeadline(time.Now().Add(timeout)); err != nil {
 		return fmt.Errorf("set deadline for the warm-up of %s: %w", root, err)
@@ -55,6 +56,9 @@ func Run(conn net.Conn, root string, projects []lsp.Project, timeout time.Durati
 		case message.Method == readyMethod:
 			return nil
 		case message.Method == "" && string(message.ID) == fmt.Sprint(initializeID):
+			if err := check(); err != nil {
+				return err
+			}
 			err = send(conn, map[string]any{"jsonrpc": "2.0", "method": "initialized", "params": map[string]any{}})
 		case message.Method != "" && message.ID != nil:
 			err = send(conn, map[string]any{"jsonrpc": "2.0", "id": message.ID, "result": result(message)})

@@ -136,6 +136,10 @@ script model, which the plugin writes with `kotlin-lsp script-model` after each 
   server reads it only at its start.
 - The `R` class of a library changes only after `kotlin-lsp variant set`, or after the first start
   that follows a delete of the cache folder of the root.
+- macOS allows 1024 file event (FSEvents) clients for the whole system. If all are in use, the
+  server cannot watch files and answers no request. Then the client shows the error
+  `the server cannot watch files`, and the binary stops the server. A common cause is many
+  `git fsmonitor--daemon` processes. `pgrep -fl fsmonitor--daemon` lists them.
 
 ## Code
 

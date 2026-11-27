@@ -207,6 +207,66 @@ func TestStopEndsServer(t *testing.T) {
 	}
 }
 
+func initialize(t *testing.T, cacheDir string, env []string) {
+	t.Helper()
+	conn, err := Ensure(os.TempDir(), cacheDir, env, func() {})
+	if err != nil {
+		t.Fatalf("Ensure returned error: %v", err)
+	}
+	defer conn.Close()
+	if err := lsp.WriteMessage(conn, []byte(`{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}`)); err != nil {
+		t.Fatalf("write initialize: %v", err)
+	}
+	if _, err := lsp.ReadMessage(bufio.NewReader(conn)); err != nil {
+		t.Fatalf("read initialize echo: %v", err)
+	}
+}
+
+func TestCheckWatcherStopsServerAfterFailure(t *testing.T) {
+	cacheDir := newCacheDir(t)
+	initialize(t, cacheDir, append(os.Environ(), "FAKE_SERVER_WATCHER_FAILURE=1"))
+
+	err := CheckWatcher(cacheDir)
+
+	if err == nil {
+		t.Fatal("CheckWatcher returned no error")
+	}
+	for _, want := range []string{"macOS allows 1024 file event (FSEvents) clients", filepath.Join(cacheDir, "server.log")} {
+		if !strings.Contains(err.Error(), want) {
+			t.Fatalf("error %q does not contain %q", err, want)
+		}
+	}
+	if serverRuns(cacheDir) {
+		t.Fatal("server still runs after the failed check")
+	}
+}
+
+func TestCheckWatcherAcceptsNormalStart(t *testing.T) {
+	cacheDir := newCacheDir(t)
+	initialize(t, cacheDir, os.Environ())
+
+	err := CheckWatcher(cacheDir)
+
+	if err != nil {
+		t.Fatalf("CheckWatcher returned error: %v", err)
+	}
+	if !serverRuns(cacheDir) {
+		t.Fatal("server does not run after the check")
+	}
+}
+
+func TestCheckWatcherFindsFailureAcrossReadParts(t *testing.T) {
+	cacheDir := newCacheDir(t)
+	content := strings.Repeat("x", 1<<20-5) + "FileWatcherException\n"
+	if err := os.WriteFile(filepath.Join(cacheDir, "server.log"), []byte(content), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := CheckWatcher(cacheDir); err == nil {
+		t.Fatal("CheckWatcher returned no error")
+	}
+}
+
 // envValue returns the value of the last entry for name, and whether one exists.
 func envValue(env []string, name string) (string, bool) {
 	value, found := "", false

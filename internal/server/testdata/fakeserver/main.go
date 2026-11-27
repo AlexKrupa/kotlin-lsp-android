@@ -2,7 +2,9 @@
 // server.Ensure and echoes each LSP message back to its sender.
 //
 // In the --system-path folder, it adds one line to `starts` for each start and writes its
-// environment to `env`. With FAKE_SERVER_SILENT set, it never listens.
+// environment to `env`. With FAKE_SERVER_SILENT set, it never listens. With
+// FAKE_SERVER_WATCHER_FAILURE set, it prints the file watcher failure of kotlin-lsp to stdout at
+// each initialize request, before the echo.
 package main
 
 import (
@@ -68,6 +70,9 @@ func echo(conn net.Conn) {
 		body, err := lsp.ReadMessage(reader)
 		if err != nil {
 			return
+		}
+		if strings.Contains(string(body), `"method":"initialize"`) && os.Getenv("FAKE_SERVER_WATCHER_FAILURE") != "" {
+			fmt.Println("com.jetbrains.analyzer.filewatcher.FileWatcherException: Ought to always succeed")
 		}
 		if err := lsp.WriteMessage(conn, body); err != nil {
 			return

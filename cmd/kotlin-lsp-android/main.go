@@ -79,9 +79,10 @@ func run() error {
 		}
 		return err
 	}
+	cacheDir := root.CacheDir(rootPath)
 	failures := make(chan struct{}, 1)
-	go reimport.Run(rootPath, sources.WorkspaceFile(root.CacheDir(rootPath)), failures)
-	return proxy.Run(os.Stdin, os.Stdout, conn, rootPath, projects, failures)
+	go reimport.Run(rootPath, sources.WorkspaceFile(cacheDir), failures)
+	return proxy.Run(os.Stdin, os.Stdout, conn, rootPath, projects, failures, func() error { return server.CheckWatcher(cacheDir) })
 }
 
 func findRoot() (string, error) {
@@ -106,7 +107,7 @@ func runWarmup() error {
 	if err != nil {
 		return err
 	}
-	return warmup.Run(conn, rootPath, projects, warmupTimeout)
+	return warmup.Run(conn, rootPath, projects, warmupTimeout, func() error { return server.CheckWatcher(cacheDir) })
 }
 
 func startServer(rootPath string) (net.Conn, []lsp.Project, error) {
