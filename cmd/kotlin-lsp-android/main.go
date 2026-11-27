@@ -81,7 +81,7 @@ func run() error {
 	}
 	failures := make(chan struct{}, 1)
 	go reimport.Run(rootPath, sources.WorkspaceFile(root.CacheDir(rootPath)), failures)
-	return proxy.Run(os.Stdin, os.Stdout, conn, projects, failures)
+	return proxy.Run(os.Stdin, os.Stdout, conn, rootPath, projects, failures)
 }
 
 func findRoot() (string, error) {

@@ -81,7 +81,7 @@ func initializeRequest(root string, projects []lsp.Project) ([]byte, error) {
 	if err != nil {
 		return nil, fmt.Errorf("encode initialize for %s: %w", root, err)
 	}
-	return lsp.RewriteInitialize(body, projects)
+	return lsp.RewriteInitialize(body, root, projects)
 }
 
 // workspace/configuration needs one result for each item.

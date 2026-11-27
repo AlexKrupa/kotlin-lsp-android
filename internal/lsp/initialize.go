@@ -12,7 +12,9 @@ type Project struct {
 	Path string `json:"path"`
 }
 
-func RewriteInitialize(body []byte, projects []Project) ([]byte, error) {
+// RewriteInitialize adds the projects and a missing rootPath to an initialize request, because
+// kotlin-lsp picks the index folder from rootPath.
+func RewriteInitialize(body []byte, root string, projects []Project) ([]byte, error) {
 	var message map[string]json.RawMessage
 	if err := json.Unmarshal(body, &message); err != nil {
 		return nil, fmt.Errorf("decode LSP message: %w", err)
@@ -25,6 +27,11 @@ func RewriteInitialize(body []byte, projects []Project) ([]byte, error) {
 	params, err := decodeObject(message["params"], "params")
 	if err != nil {
 		return nil, err
+	}
+	if _, found := params["rootPath"]; !found {
+		if params["rootPath"], err = json.Marshal(root); err != nil {
+			return nil, fmt.Errorf("encode rootPath %s: %w", root, err)
+		}
 	}
 	options, err := decodeObject(params["initializationOptions"], "initializationOptions")
 	if err != nil {

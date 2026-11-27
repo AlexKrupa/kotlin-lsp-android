@@ -15,10 +15,10 @@ var ErrServerClosed = errors.New("the server closed the connection")
 
 // Run copies messages between the client and the server. After a failed Gradle import, it sends
 // to failures without a wait.
-func Run(clientIn io.Reader, clientOut io.Writer, conn net.Conn, projects []lsp.Project, failures chan<- struct{}) error {
+func Run(clientIn io.Reader, clientOut io.Writer, conn net.Conn, root string, projects []lsp.Project, failures chan<- struct{}) error {
 	defer conn.Close()
 	done := make(chan error, 2)
-	go func() { done <- copyToServer(clientIn, conn, projects) }()
+	go func() { done <- copyToServer(clientIn, conn, root, projects) }()
 	go func() { done <- copyToClient(conn, clientOut, failures) }()
 	return <-done
 }
@@ -45,7 +45,7 @@ func copyToClient(conn net.Conn, clientOut io.Writer, failures chan<- struct{}) 
 	}
 }
 
-func copyToServer(clientIn io.Reader, conn net.Conn, projects []lsp.Project) error {
+func copyToServer(clientIn io.Reader, conn net.Conn, root string, projects []lsp.Project) error {
 	reader := bufio.NewReader(clientIn)
 	// Only the first message of a client is the initialize request, so later bodies need no decode.
 	rewritten := false
@@ -58,7 +58,7 @@ func copyToServer(clientIn io.Reader, conn net.Conn, projects []lsp.Project) err
 			return fmt.Errorf("read client message: %w", err)
 		}
 		if !rewritten {
-			if body, err = lsp.RewriteInitialize(body, projects); err != nil {
+			if body, err = lsp.RewriteInitialize(body, root, projects); err != nil {
 				return err
 			}
 			rewritten = true

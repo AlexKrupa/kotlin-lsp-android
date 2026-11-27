@@ -21,7 +21,7 @@ flowchart LR
 
 | Process | Work |
 | --- | --- |
-| Proxy | Finds the root and copies the LSP messages. If no server runs, it starts one. After a failed import, it starts the next import. |
+| Proxy | Finds the root and copies the LSP messages. It adds the projects and `rootPath` to `initialize`: without `rootPath`, kotlin-lsp uses a different index folder. If no server runs, it starts one. After a failed import, it starts the next import. |
 | kotlin-lsp server | Analyzes the Kotlin code. It reads the library sources from `workspace.json`. |
 | Gradle run | Runs the init script `gradle/lsp-library-sources.gradle`: before the first server start, after `variant set`, and in each server import. It writes the library sources, the variants, and the `R` jars. |
 | Watch process | Stops the server after 1 hour with no client. Writes the init script again after kotlin-lsp deletes it. |

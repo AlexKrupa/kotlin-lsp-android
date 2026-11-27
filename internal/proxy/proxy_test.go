@@ -45,7 +45,7 @@ func TestProxyRewritesInitializeAndCopiesBothWays(t *testing.T) {
 	fromProxy, clientOut := io.Pipe()
 	projects := []lsp.Project{{Type: "gradle", Path: "file:///project"}}
 	result := make(chan error, 1)
-	go func() { result <- Run(clientIn, clientOut, conn, projects, make(chan struct{}, 1)) }()
+	go func() { result <- Run(clientIn, clientOut, conn, "/project", projects, make(chan struct{}, 1)) }()
 	replies := bufio.NewReader(fromProxy)
 
 	initialize := `{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}`
@@ -68,6 +68,7 @@ func TestProxyRewritesInitializeAndCopiesBothWays(t *testing.T) {
 
 	var reply struct {
 		Params struct {
+			RootPath              string `json:"rootPath"`
 			InitializationOptions struct {
 				Projects []lsp.Project `json:"projects"`
 			} `json:"initializationOptions"`
@@ -78,6 +79,9 @@ func TestProxyRewritesInitializeAndCopiesBothWays(t *testing.T) {
 	}
 	if got := reply.Params.InitializationOptions.Projects; len(got) != 1 || got[0] != projects[0] {
 		t.Fatalf("projects = %v, want %v", got, projects)
+	}
+	if got := reply.Params.RootPath; got != "/project" {
+		t.Fatalf("rootPath = %q, want /project", got)
 	}
 	if string(didOpenReply) != didOpen {
 		t.Fatalf("didOpen reply = %s, want %s", didOpenReply, didOpen)
@@ -96,7 +100,7 @@ func TestProxyReportsServerClose(t *testing.T) {
 	clientIn, toProxy := io.Pipe()
 	defer toProxy.Close()
 	result := make(chan error, 1)
-	go func() { result <- Run(clientIn, io.Discard, conn, nil, make(chan struct{}, 1)) }()
+	go func() { result <- Run(clientIn, io.Discard, conn, "/project", nil, make(chan struct{}, 1)) }()
 
 	if err := server.Stop(cacheDir); err != nil {
 		t.Fatalf("Stop returned error: %v", err)
@@ -117,7 +121,7 @@ func TestProxySignalsFailedImportAndCopiesMessage(t *testing.T) {
 	clientIn, toProxy := io.Pipe()
 	fromProxy, clientOut := io.Pipe()
 	failures := make(chan struct{}, 1)
-	go Run(clientIn, clientOut, conn, nil, failures)
+	go Run(clientIn, clientOut, conn, "/project", nil, failures)
 	replies := bufio.NewReader(fromProxy)
 	if err := lsp.WriteMessage(toProxy, []byte(`{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}`)); err != nil {
 		t.Fatalf("write initialize: %v", err)

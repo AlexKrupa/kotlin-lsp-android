@@ -37,7 +37,7 @@ func projectsOf(t *testing.T, options map[string]json.RawMessage) []Project {
 func TestRewriteInitializeAddsProjects(t *testing.T) {
 	body := []byte(`{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"processId":1}}`)
 
-	rewritten, err := RewriteInitialize(body, twoProjects)
+	rewritten, err := RewriteInitialize(body, "/root", twoProjects)
 
 	if err != nil {
 		t.Fatalf("RewriteInitialize returned error: %v", err)
@@ -52,7 +52,7 @@ func TestRewriteInitializeKeepsClientOptions(t *testing.T) {
 	body := []byte(`{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"initializationOptions":` +
 		`{"defaultSdk":"x","projects":[{"type":"maven","path":"file:///m"}]}}}`)
 
-	rewritten, err := RewriteInitialize(body, twoProjects)
+	rewritten, err := RewriteInitialize(body, "/root", twoProjects)
 
 	if err != nil {
 		t.Fatalf("RewriteInitialize returned error: %v", err)
@@ -76,7 +76,7 @@ func TestRewriteInitializeKeepsClientOptions(t *testing.T) {
 func TestRewriteInitializeKeepsOtherMessages(t *testing.T) {
 	body := []byte(`{"jsonrpc":"2.0","method":"textDocument/didOpen","params":{"textDocument":{"uri":"file:///a.kt"}}}`)
 
-	rewritten, err := RewriteInitialize(body, twoProjects)
+	rewritten, err := RewriteInitialize(body, "/root", twoProjects)
 
 	if err != nil {
 		t.Fatalf("RewriteInitialize returned error: %v", err)
@@ -89,7 +89,7 @@ func TestRewriteInitializeKeepsOtherMessages(t *testing.T) {
 func TestRewriteInitializeKeepsUnknownFields(t *testing.T) {
 	body := []byte(`{"jsonrpc":"2.0","id":1,"method":"initialize","extra":true,"params":{"x":{"y":1}}}`)
 
-	rewritten, err := RewriteInitialize(body, twoProjects)
+	rewritten, err := RewriteInitialize(body, "/root", twoProjects)
 
 	if err != nil {
 		t.Fatalf("RewriteInitialize returned error: %v", err)
@@ -101,5 +101,33 @@ func TestRewriteInitializeKeepsUnknownFields(t *testing.T) {
 	params := objectOf(t, top["params"])
 	if string(params["x"]) != `{"y":1}` {
 		t.Fatalf("x = %s", params["x"])
+	}
+}
+
+func TestRewriteInitializeAddsRootPath(t *testing.T) {
+	body := []byte(`{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"rootUri":"file:///root"}}`)
+
+	rewritten, err := RewriteInitialize(body, "/root", twoProjects)
+
+	if err != nil {
+		t.Fatalf("RewriteInitialize returned error: %v", err)
+	}
+	params := objectOf(t, objectOf(t, rewritten)["params"])
+	if string(params["rootPath"]) != `"/root"` {
+		t.Fatalf("rootPath = %s, want \"/root\"", params["rootPath"])
+	}
+}
+
+func TestRewriteInitializeKeepsClientRootPath(t *testing.T) {
+	body := []byte(`{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"rootPath":"/client"}}`)
+
+	rewritten, err := RewriteInitialize(body, "/root", twoProjects)
+
+	if err != nil {
+		t.Fatalf("RewriteInitialize returned error: %v", err)
+	}
+	params := objectOf(t, objectOf(t, rewritten)["params"])
+	if string(params["rootPath"]) != `"/client"` {
+		t.Fatalf("rootPath = %s, want \"/client\"", params["rootPath"])
 	}
 }

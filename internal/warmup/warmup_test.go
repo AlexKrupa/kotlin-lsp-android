@@ -73,7 +73,7 @@ func TestRunInitializesRootAndWaitsForReady(t *testing.T) {
 		t.Fatalf("first message = %q, want initialize", initialize.Method)
 	}
 	params := string(initialize.Params)
-	for _, want := range []string{`"rootUri":"file:///src/app"`, `"uri":"file:///src/app"`, `"path":"file:///cache/workspace.json"`} {
+	for _, want := range []string{`"rootUri":"file:///src/app"`, `"rootPath":"/src/app"`, `"uri":"file:///src/app"`, `"path":"file:///cache/workspace.json"`} {
 		if !strings.Contains(params, want) {
 			t.Fatalf("initialize params %s do not contain %s", params, want)
 		}
