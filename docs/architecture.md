@@ -11,6 +11,7 @@ flowchart LR
     other[Other LSP client] -- stdio --> proxy
     proxy -- TCP --> server[kotlin-lsp server, one for each root]
     proxy -- first start --> gradle[Gradle run with the init script]
+    proxy -- first start of a new worktree --> seed[Copy of the main worktree caches]
     server -- import --> gradle
     proxy -- starts --> watch[Watch process, one for each root]
     watch -- idle stop --> server
@@ -23,6 +24,7 @@ flowchart LR
 | --- | --- |
 | Proxy | Finds the root and copies the LSP messages. It adds the projects and `rootPath` to `initialize`: without `rootPath`, kotlin-lsp uses a different index folder. At the `initialize` response, it reads `server.log` for a file watcher failure. After a failure, it stops the server and sends the error to the client. If no server runs, it starts one. After a failed import, it starts the next import. |
 | kotlin-lsp server | Analyzes the Kotlin code. It reads the library sources from `workspace.json`. |
+| Seed | At the first start of a new linked worktree, copies the cache folder of the main worktree and replaces its paths. Then it starts the server once to learn the index folder of the new root, stops it, and fills the folder with an APFS clone of the main index. If the server then exits before it listens, the proxy deletes the clone and starts the server again. |
 | Gradle run | Runs the init script `gradle/lsp-library-sources.gradle`: before the first server start, after `variant set`, and in each server import. It writes the library sources, the variants, and the `R` jars. |
 | Watch process | Stops the server after 1 hour with no client. Writes the init script again after kotlin-lsp deletes it. |
 | Neovim plugin | Restarts the client after `variant set`, moves library locations to sources, and does the name lookup in `.gradle.kts` files. |
@@ -42,6 +44,16 @@ the folder `<cache root>/<key>/`. The key is the first 12 hex characters of `sha
 | `<key>/library-sources/gradle-scripts.json` | The Gradle script model |
 | `download.log` | Log of the background downloads of the Android SDK and Gradle sources |
 
+kotlin-lsp keeps its index outside the cache root, in
+`~/Library/Caches/JetBrains/IntelliJServer/workspaces/<index key>/index/kotlin-server/rocks/`. It
+is a RocksDB database with the index and the workspace model. The index key has no known formula.
+It depends on the `rootPath` of `initialize`, and the proxy adds `rootPath` for each client. The
+server logs the folder at each `initialize`:
+
+```
+INFO - #c.i.l.s.w.LsWorkspaceKt - Index directory: <index folder>/index/kotlin-server
+```
+
 ## Measurements
 
 In [nowinandroid](https://github.com/android/nowinandroid):
@@ -52,5 +64,15 @@ In [nowinandroid](https://github.com/android/nowinandroid):
 | Memory of a server | about 1.5 GB |
 | First definition result, with a warm-up | 1.9 s |
 | First definition result, without a warm-up | 4.7 s |
+| Warm-up of a new worktree with a copy of the main caches, until the server is ready | 17 s |
 | `R` jars, with a warm Gradle daemon and no changes (384 tasks of 32 modules) | about 2 s |
 | `script-model`, with a running Gradle daemon | about 1 s |
+
+A new linked worktree of nowinandroid, with kotlin-lsp 271.2085.0, and the definition of a project
+function (`NiaButton`):
+
+| Run | `initialize` | First correct definition | `intellij/ready-for-test` |
+| --- | --- | --- | --- |
+| Main worktree, warm cache | 1.2 s | 4.7 s | 14.4 s |
+| New worktree, no copy | 12.3 s | 51.7 s (empty `[]` before) | 66.7 s |
+| New worktree, copy of the main caches | 3.0 s | 6.8 s | 13.7 s |

@@ -89,8 +89,10 @@ end
 __kotlin_lsp_warmup
 ```
 
-The command does nothing for a new clone, which has no cache folder, or for a root with a
-running server.
+The command does nothing for a root with a running server, or for a new clone, which has no cache
+folder. A new linked worktree whose main worktree has a cache gets a copy of the main caches at its
+first start: the cache folder and the kotlin-lsp index. Then its first server start needs no Gradle
+run and no new index, and the warm-up also works for it.
 
 ### Root properties
 
@@ -136,6 +138,9 @@ script model, which the plugin writes with `kotlin-lsp script-model` after each 
   server reads it only at its start.
 - The `R` class of a library changes only after `kotlin-lsp variant set`, or after the first start
   that follows a delete of the cache folder of the root.
+- A new worktree gets the `R` jars and the variant of the main worktree. A branch with new
+  resources has an old `R` class until the next `kotlin-lsp variant set` or a delete of the cache
+  folder of the root.
 - macOS allows 1024 file event (FSEvents) clients for the whole system. If all are in use, the
   server cannot watch files and answers no request. Then the client shows the error
   `the server cannot watch files`, and the binary stops the server. A common cause is many

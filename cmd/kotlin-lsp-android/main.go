@@ -19,6 +19,7 @@ import (
 	"github.com/AlexKrupa/kotlin-lsp-android/internal/reimport"
 	"github.com/AlexKrupa/kotlin-lsp-android/internal/root"
 	"github.com/AlexKrupa/kotlin-lsp-android/internal/scriptmodel"
+	"github.com/AlexKrupa/kotlin-lsp-android/internal/seed"
 	"github.com/AlexKrupa/kotlin-lsp-android/internal/server"
 	"github.com/AlexKrupa/kotlin-lsp-android/internal/sources"
 	"github.com/AlexKrupa/kotlin-lsp-android/internal/variant"
@@ -93,15 +94,21 @@ func findRoot() (string, error) {
 	return root.Find(dir)
 }
 
-// A warm-up of a new clone or of a running server only adds a full Gradle import.
+// A warm-up of a new clone or of a running server only adds a full Gradle import. A new worktree
+// gets the caches of its main worktree, so its warm-up needs no full import.
 func runWarmup() error {
 	rootPath, err := findRoot()
 	if err != nil {
 		return err
 	}
 	cacheDir := root.CacheDir(rootPath)
-	if _, err := os.Stat(cacheDir); err != nil || server.Runs(cacheDir) {
+	if server.Runs(cacheDir) {
 		return nil
+	}
+	if _, err := os.Stat(cacheDir); err != nil {
+		if _, found := seed.MainCache(rootPath); !found {
+			return nil
+		}
 	}
 	conn, projects, err := startServer(rootPath)
 	if err != nil {
@@ -121,8 +128,13 @@ func startServer(rootPath string) (net.Conn, []lsp.Project, error) {
 		return nil, nil, err
 	}
 	env := server.Env(cacheDir, scriptPath, read)
+	var seeded seed.Result
 	prepare := func() {
 		if sources.Exists(cacheDir) {
+			return
+		}
+		seeded = seed.Run(rootPath, cacheDir, env)
+		if seeded.CacheComplete {
 			return
 		}
 		// If this run fails, the server starts without library sources.
@@ -131,6 +143,15 @@ func startServer(rootPath string) (net.Conn, []lsp.Project, error) {
 		}
 	}
 	conn, err := server.Ensure(rootPath, cacheDir, env, prepare)
+	if err != nil && seeded.ClonedIndex != "" {
+		// A clone of a database in the middle of a compaction can miss a file, and then the server
+		// exits at the open.
+		fmt.Fprintf(os.Stderr, "kotlin-lsp-android: seed: start failed with the cloned index, starting with an empty index: %v\n", err)
+		if removeErr := os.RemoveAll(seeded.ClonedIndex); removeErr != nil {
+			return nil, nil, errors.Join(err, removeErr)
+		}
+		conn, err = server.Ensure(rootPath, cacheDir, env, prepare)
+	}
 	if err != nil {
 		return nil, nil, err
 	}
