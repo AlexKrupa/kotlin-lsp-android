@@ -62,16 +62,11 @@ func Env(cacheDir, scriptPath string, read properties.Properties) []string {
 		set["JAVA_HOME"] = read.JavaHome
 	}
 	set["IJ_JAVA_OPTIONS"] = appendOptions(os.Getenv("IJ_JAVA_OPTIONS"), serverOptions...)
-	// The variant file is the only source: an inherited value must not stay.
-	content, err := os.ReadFile(filepath.Join(cacheDir, "variant"))
-	if err == nil {
-		set["LSP_ANDROID_VARIANT"] = strings.TrimSpace(string(content))
-	}
 
 	var env []string
 	for _, entry := range os.Environ() {
 		name, _, _ := strings.Cut(entry, "=")
-		if _, replaced := set[name]; replaced || name == "LSP_ANDROID_VARIANT" {
+		if _, replaced := set[name]; replaced {
 			continue
 		}
 		env = append(env, entry)
@@ -79,7 +74,20 @@ func Env(cacheDir, scriptPath string, read properties.Properties) []string {
 	for _, name := range slices.Sorted(maps.Keys(set)) {
 		env = append(env, name+"="+set[name])
 	}
-	return env
+	return withVariant(env, cacheDir)
+}
+
+// withVariant sets the variant of the variant file. The file is the only source: an inherited value
+// must not stay.
+func withVariant(env []string, cacheDir string) []string {
+	result := slices.DeleteFunc(slices.Clone(env), func(entry string) bool {
+		return strings.HasPrefix(entry, "LSP_ANDROID_VARIANT=")
+	})
+	content, err := os.ReadFile(filepath.Join(cacheDir, "variant"))
+	if err != nil {
+		return result
+	}
+	return append(result, "LSP_ANDROID_VARIANT="+strings.TrimSpace(string(content)))
 }
 
 func appendOptions(inherited string, options ...string) string {
@@ -169,7 +177,8 @@ func start(root, cacheDir string, env []string) (net.Conn, error) {
 		"--system-path", cacheDir,
 		"--port-file", portPath)
 	command.Dir = root
-	command.Env = env
+	// The prepare of Ensure can write the variant file after the caller made env.
+	command.Env = withVariant(env, cacheDir)
 	command.Stdout = logFile
 	command.Stderr = logFile
 	// The server outlives the client, so it must not get the signals of the terminal of the client.

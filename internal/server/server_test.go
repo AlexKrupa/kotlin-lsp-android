@@ -175,6 +175,30 @@ func TestEnsurePassesEnvironment(t *testing.T) {
 	}
 }
 
+func TestEnsureStartsServerWithVariantOfPrepare(t *testing.T) {
+	cacheDir := newCacheDir(t)
+	env := Env(cacheDir, "/cache/script.gradle", properties.Properties{})
+	writeVariant := func() {
+		if err := os.WriteFile(filepath.Join(cacheDir, "variant"), []byte("prodDebug\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	conn, err := Ensure(os.TempDir(), cacheDir, env, writeVariant)
+	if err != nil {
+		t.Fatalf("Ensure returned error: %v", err)
+	}
+	conn.Close()
+
+	serverEnv := strings.Split(readFile(t, filepath.Join(cacheDir, "env")), "\n")
+	if got, _ := envValue(serverEnv, "LSP_ANDROID_VARIANT"); got != "prodDebug" {
+		t.Fatalf("LSP_ANDROID_VARIANT of the server = %q, want prodDebug", got)
+	}
+	if count := countEntries(serverEnv, "LSP_ANDROID_VARIANT"); count != 1 {
+		t.Fatalf("LSP_ANDROID_VARIANT appears %d times, want 1", count)
+	}
+}
+
 func TestEnsureFailsAfterTimeout(t *testing.T) {
 	cacheDir := newCacheDir(t)
 	defaultTimeout := startTimeout
