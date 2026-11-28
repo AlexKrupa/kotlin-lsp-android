@@ -123,3 +123,36 @@ func TestWriteClientReplacesChangedFile(t *testing.T) {
 		t.Fatal("file does not have the embedded content")
 	}
 }
+
+func TestRestoreWritesMissingScript(t *testing.T) {
+	cacheDir := t.TempDir()
+
+	if err := Restore(cacheDir); err != nil {
+		t.Fatal(err)
+	}
+
+	content, err := os.ReadFile(filepath.Join(cacheDir, fileName))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(content, script) {
+		t.Fatal("file does not have the embedded content")
+	}
+}
+
+func TestRestoreKeepsExistingFile(t *testing.T) {
+	cacheDir := t.TempDir()
+	path := filepath.Join(cacheDir, fileName)
+	if err := os.WriteFile(path, []byte("old"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := Restore(cacheDir); err != nil {
+		t.Fatal(err)
+	}
+
+	content, _ := os.ReadFile(path)
+	if string(content) != "old" {
+		t.Fatalf("content = %q, want %q", content, "old")
+	}
+}

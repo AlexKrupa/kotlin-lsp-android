@@ -3,7 +3,9 @@ package initscript
 import (
 	"bytes"
 	_ "embed"
+	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 )
@@ -22,6 +24,15 @@ var client []byte
 // Write keeps a file with the same content, so that Gradle sees no new modification time.
 func Write(cacheDir string) (string, error) {
 	return writeEmbedded(cacheDir, fileName, script, "init script")
+}
+
+// Restore writes the init script only when it is missing, so that a frequent call costs one stat.
+func Restore(cacheDir string) error {
+	if _, err := os.Stat(filepath.Join(cacheDir, fileName)); errors.Is(err, fs.ErrNotExist) {
+		_, err := Write(cacheDir)
+		return err
+	}
+	return nil
 }
 
 // WriteClient writes the Tooling API client that `script-model` runs. It keeps a file with the

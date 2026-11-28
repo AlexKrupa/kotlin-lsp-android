@@ -65,7 +65,7 @@ func Watch(cacheDir string) error {
 	for {
 		select {
 		case <-restore.C:
-			if _, err := initscript.Write(cacheDir); err != nil {
+			if err := initscript.Restore(cacheDir); err != nil {
 				fmt.Fprintf(os.Stderr, "kotlin-lsp-android: restore init script: %v\n", err)
 			}
 		case <-idleCheck.C:
