@@ -94,6 +94,10 @@ folder. A new linked worktree whose main worktree has a cache gets a copy of the
 first start: the cache folder and the kotlin-lsp index. Then its first server start needs no Gradle
 run and no new index, and the warm-up also works for it.
 
+At each server start, the watch process removes the cache folder and the kotlin-lsp index of a
+root that no longer exists. A cache folder from an older version has no `root` file and stays. If its server does not
+run, you can delete it by hand.
+
 ### Root properties
 
 To configure the server of a root, put the optional file `.kotlin-lsp.properties` in the root. Each

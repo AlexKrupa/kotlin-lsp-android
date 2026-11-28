@@ -26,7 +26,7 @@ flowchart LR
 | kotlin-lsp server | Analyzes the Kotlin code. It reads the library sources from `workspace.json`. |
 | Seed | At the first start of a new linked worktree, copies the cache folder of the main worktree and replaces its paths. Then it starts the server once to learn the index folder of the new root, stops it, and fills the folder with an APFS clone of the main index. If the server then exits before it listens, the proxy deletes the clone and starts the server again. |
 | Gradle run | Runs the init script `gradle/lsp-library-sources.gradle`: before the first server start, after `variant set`, and in each server import. It writes the library sources, the variants, and the `R` jars. |
-| Watch process | Stops the server after the `idle-stop` time with no client, 1 hour by default. Writes the init script again after kotlin-lsp deletes it. |
+| Watch process | Stops the server after the `idle-stop` time with no client, 1 hour by default. Writes the init script again after kotlin-lsp deletes it. Removes the caches of roots that no longer exist. |
 | Neovim plugin | Restarts the client after `variant set`, moves library locations to sources, and does the name lookup in `.gradle.kts` files. |
 
 ## Cache folder
@@ -39,6 +39,7 @@ the folder `<cache root>/<key>/`. The key is the first 12 hex characters of `sha
 | `<key>/server.log` | Log of the server. Each server start empties it. |
 | `<key>/watcher-checked` | The size of `server.log` that the check for the file watcher failure read |
 | `<key>/watch.log` | Log of the watch process |
+| `<key>/root` | The root path, for the cleanup |
 | `<key>/variant` | The variant that `variant set` saved |
 | `<key>/variants.json` | The variants of each module |
 | `<key>/library-sources/workspace.json` | The libraries with their sources, for the server |

@@ -91,6 +91,16 @@ func TestEnsureStartsServerAndConnects(t *testing.T) {
 	}
 }
 
+func TestEnsureWritesRootFile(t *testing.T) {
+	cacheDir := newCacheDir(t)
+
+	ensure(t, cacheDir)
+
+	if content := readFile(t, filepath.Join(cacheDir, "root")); content != os.TempDir() {
+		t.Fatalf("root file = %q, want %q", content, os.TempDir())
+	}
+}
+
 func TestEnsureReusesRunningServer(t *testing.T) {
 	cacheDir := newCacheDir(t)
 

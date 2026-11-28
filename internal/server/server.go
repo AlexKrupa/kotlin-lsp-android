@@ -102,6 +102,9 @@ func Ensure(root, cacheDir string, env []string, prepare func()) (net.Conn, erro
 	if err := os.MkdirAll(cacheDir, 0o755); err != nil {
 		return nil, fmt.Errorf("create cache folder %s: %w", cacheDir, err)
 	}
+	if err := writeRoot(cacheDir, root); err != nil {
+		return nil, err
+	}
 	lock, err := lockStart(cacheDir)
 	if err != nil {
 		return nil, err
@@ -124,6 +127,18 @@ func Ensure(root, cacheDir string, env []string, prepare func()) (net.Conn, erro
 		return nil, err
 	}
 	return &clientConn{Conn: conn, clients: clients}, nil
+}
+
+// writeRoot keeps a file with the same content, so that a client start writes no file.
+func writeRoot(cacheDir, root string) error {
+	path := filepath.Join(cacheDir, rootFileName)
+	if content, err := os.ReadFile(path); err == nil && string(content) == root {
+		return nil
+	}
+	if err := os.WriteFile(path, []byte(root), 0o644); err != nil {
+		return fmt.Errorf("write root file %s: %w", path, err)
+	}
+	return nil
 }
 
 // clientConn holds a shared lock on the clients file until it closes or the process ends, so that

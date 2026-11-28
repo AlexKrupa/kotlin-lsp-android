@@ -56,6 +56,8 @@ func Watch(cacheDir string, idleStop time.Duration) error {
 		return err
 	}
 	defer watchLock.Close()
+	// In a goroutine, so that the restore of the init script does not wait for large removals.
+	go removeStale(filepath.Dir(cacheDir))
 
 	lastClientTime := time.Now()
 	idleCheck := time.NewTicker(watchInterval)

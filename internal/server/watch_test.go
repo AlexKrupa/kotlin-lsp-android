@@ -155,3 +155,21 @@ func TestEnsureStartsNewServerAfterIdleStop(t *testing.T) {
 		t.Fatalf("pid = %s after the idle stop, want a new server", secondPid)
 	}
 }
+
+func TestWatchRemovesStaleCache(t *testing.T) {
+	shortWatch(t)
+	cacheDir := newCacheDir(t)
+	base := t.TempDir()
+	staleDir, _ := staleFolder(t, filepath.Dir(cacheDir), filepath.Join(base, "gone"), filepath.Join(base, "workspaces"))
+
+	done := watch(cacheDir, time.Hour)
+	deadline := time.Now().Add(5 * time.Second)
+	for exists(staleDir) && time.Now().Before(deadline) {
+		time.Sleep(10 * time.Millisecond)
+	}
+
+	if exists(staleDir) {
+		t.Fatal("stale cache folder exists after the watch start")
+	}
+	waitDone(t, done, 5*time.Second)
+}
