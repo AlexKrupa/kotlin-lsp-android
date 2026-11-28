@@ -356,7 +356,7 @@ abstract class LspLibrarySourcesTask extends DefaultTask {
         return new ZipFile(sourcesJar).withCloseable { zip ->
             // `module-info.java` has no `package` line. In `package-info.java`, annotations can
             // come before the `package` line.
-            def entry = Collections.list(zip.entries()).find { it.name.endsWith('.java') && !it.name.endsWith('-info.java') }
+            def entry = zip.entries().find { it.name.endsWith('.java') && !it.name.endsWith('-info.java') }
             if (entry == null) {
                 return null
             }
