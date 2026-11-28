@@ -4,6 +4,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 )
@@ -20,7 +21,8 @@ func shortIntervals(t *testing.T) {
 
 func runGit(t *testing.T, root string, args ...string) {
 	t.Helper()
-	command := exec.Command("git", append([]string{"-c", "user.name=test", "-c", "user.email=test@example.com", "-c", "commit.gpgsign=false"}, args...)...)
+	// The fsmonitor setting of the user config would start a daemon for each test repo.
+	command := exec.Command("git", append([]string{"-c", "user.name=test", "-c", "user.email=test@example.com", "-c", "commit.gpgsign=false", "-c", "core.fsmonitor=false"}, args...)...)
 	command.Dir = root
 	if output, err := command.CombinedOutput(); err != nil {
 		t.Fatalf("git %v: %v\n%s", args, err, output)
@@ -154,4 +156,32 @@ func TestRunDoesNotTouchOutsideGit(t *testing.T) {
 	writeFile(t, root, "build.gradle.kts", "plugins {}\n")
 
 	file.expectNoTouch(t)
+}
+
+func TestPollIntervalAfterQuietTime(t *testing.T) {
+	if interval := pollIntervalAfter(time.Minute); interval != pollInterval {
+		t.Errorf("interval after 1 min = %s, want %s", interval, pollInterval)
+	}
+	if interval := pollIntervalAfter(5 * time.Minute); interval != slowPollInterval {
+		t.Errorf("interval after 5 min = %s, want %s", interval, slowPollInterval)
+	}
+}
+
+func TestGitDisablesFsmonitor(t *testing.T) {
+	root := gitRepo(t)
+	if output, err := exec.Command("git", "-C", root, "fsmonitor--daemon", "status").CombinedOutput(); err != nil && strings.Contains(string(output), "not supported") {
+		t.Skipf("git has no fsmonitor daemon: %s", output)
+	}
+	runGit(t, root, "config", "core.fsmonitor", "true")
+	t.Cleanup(func() { exec.Command("git", "-C", root, "fsmonitor--daemon", "stop").Run() })
+
+	if _, err := treeState(root); err != nil {
+		t.Fatalf("treeState returned error: %v", err)
+	}
+
+	// The daemon logs no path in its command line, so the status of the root is the check.
+	output, _ := exec.Command("git", "-C", root, "fsmonitor--daemon", "status").CombinedOutput()
+	if !strings.Contains(string(output), "not watching") {
+		t.Fatalf("fsmonitor daemon status = %q, want not watching", output)
+	}
 }

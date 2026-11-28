@@ -18,6 +18,9 @@ var (
 	// An agent or a checkout changes several files in a row. One import after the last change is
 	// enough.
 	quietTime = 3 * time.Second
+	// A failed import often waits hours for a fix, and each poll runs two git processes.
+	slowPollInterval = 30 * time.Second
+	slowPollAfter    = 5 * time.Minute
 )
 
 // Run waits for a signal on failures. Then, after the next change of the git working tree of root,
@@ -37,18 +40,19 @@ func touchAfterChange(root, workspaceFile string) error {
 		return err
 	}
 	changed := false
-	var changeTime time.Time
+	// The failure time until the first change.
+	lastChangeTime := time.Now()
 	for {
-		time.Sleep(pollInterval)
+		time.Sleep(pollIntervalAfter(time.Since(lastChangeTime)))
 		current, err := treeState(root)
 		if err != nil {
 			return err
 		}
 		if current != last {
-			last, changed, changeTime = current, true, time.Now()
+			last, changed, lastChangeTime = current, true, time.Now()
 			continue
 		}
-		if changed && time.Since(changeTime) >= quietTime {
+		if changed && time.Since(lastChangeTime) >= quietTime {
 			now := time.Now()
 			if err := os.Chtimes(workspaceFile, now, now); err != nil {
 				return fmt.Errorf("touch %s: %w", workspaceFile, err)
@@ -56,6 +60,13 @@ func touchAfterChange(root, workspaceFile string) error {
 			return nil
 		}
 	}
+}
+
+func pollIntervalAfter(quiet time.Duration) time.Duration {
+	if quiet < slowPollAfter {
+		return pollInterval
+	}
+	return slowPollInterval
 }
 
 // treeState changes when HEAD, the list of changed files, or the content of a changed file
@@ -85,7 +96,8 @@ func treeState(root string) (string, error) {
 }
 
 func git(root string, args ...string) (string, error) {
-	command := exec.Command("git", append([]string{"-C", root}, args...)...)
+	// Each fsmonitor daemon takes one of the 1024 FSEvents clients of macOS.
+	command := exec.Command("git", append([]string{"-c", "core.fsmonitor=false", "-C", root}, args...)...)
 	// Without this, git status takes the index lock, and a git command of the user can fail.
 	command.Env = append(os.Environ(), "GIT_OPTIONAL_LOCKS=0")
 	output, err := command.Output()
