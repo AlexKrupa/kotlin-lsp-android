@@ -154,12 +154,61 @@ local function search(pattern, paths, globs)
   return matches
 end
 
+-- A file can be outside the folder of its package, for example `KotlinDependencies.kt` at the root of
+-- the Kotlin Gradle plugin sources jar.
+---@type table<string, { path: string, directory: string }[]> files of each package in the indexed directories
+local files_by_package = {}
+---@type table<string, true>
+local indexed_directories = {}
+
+-- One `rg` for all new directories. `-m1` stops at the first package line of each file.
+---@param directories string[] directories with source files
+local function index_packages(directories)
+  local new_directories = {}
+  for _, directory in ipairs(directories) do
+    if not indexed_directories[directory] then
+      indexed_directories[directory] = true
+      new_directories[directory] = true
+    end
+  end
+  if vim.tbl_isempty(new_directories) then
+    return
+  end
+  local command = { 'rg', '-m1', '-o', '-r', '$1', '--no-heading', '--with-filename', '-g', '*.kt', '-g', '*.java', '-e', '^package\\s+([\\w.]+)' }
+  local output = vim.system(vim.list_extend(command, vim.tbl_keys(new_directories)), { text = true }):wait().stdout
+  ---@type table<string, string> directory of each folder
+  local directory_by_folder = {}
+  for line in vim.gsplit(output, '\n', { trimempty = true }) do
+    local path, package_name = line:match('^(.*):([%w_.]+)$')
+    local folder = vim.fs.dirname(path)
+    local directory = directory_by_folder[folder] or folder
+    while not new_directories[directory] and vim.fs.dirname(directory) ~= directory do
+      directory = vim.fs.dirname(directory)
+    end
+    directory_by_folder[folder] = directory
+    files_by_package[package_name] = files_by_package[package_name] or {}
+    table.insert(files_by_package[package_name], { path = path, directory = directory })
+  end
+end
+
+---@param directories string[] directories with source files
+---@return { path: string, directory: string }[] files of the package in the directories
+local function package_files(directories, package_name)
+  index_packages(directories)
+  local is_wanted = {}
+  for _, directory in ipairs(directories) do
+    is_wanted[directory] = true
+  end
+  return vim.tbl_filter(function(file)
+    return is_wanted[file.directory]
+  end, files_by_package[package_name] or {})
+end
+
 ---@return string[] paths of the source files of a package
 local function find_package_files(directory, package_name)
-  local pattern = '^package ' .. package_name:gsub('%.', '\\.') .. ';?\\s*$'
-  return vim.tbl_map(function(match)
-    return match.path
-  end, search(pattern, { directory }))
+  return vim.tbl_map(function(file)
+    return file.path
+  end, package_files({ directory }, package_name))
 end
 
 ---@param paths string[] files or directories
@@ -470,5 +519,6 @@ M.find_symbol = find_symbol
 M.search_declarations = search_declarations
 M.to_location = to_location
 M.find_in_other_libraries = find_in_other_libraries
+M.package_files = package_files
 
 return M

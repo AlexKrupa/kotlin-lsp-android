@@ -34,43 +34,6 @@ local function forget_on_model_change()
   end
 end
 
--- A file can be outside the folder of its package, for example `KotlinDependencies.kt` at the root of
--- the Kotlin Gradle plugin sources jar.
----@type table<string, { path: string, directory: string }[]> files of each package in the indexed directories
-local files_by_package = {}
----@type table<string, true>
-local indexed_directories = {}
-
--- One `rg` for all new directories. `-m1` stops at the first package line of each file.
----@param directories string[] directories with source files
-local function index_packages(directories)
-  local new_directories = {}
-  for _, directory in ipairs(directories) do
-    if not indexed_directories[directory] then
-      indexed_directories[directory] = true
-      new_directories[directory] = true
-    end
-  end
-  if vim.tbl_isempty(new_directories) then
-    return
-  end
-  local command = { 'rg', '-m1', '-o', '-r', '$1', '--no-heading', '--with-filename', '-g', '*.kt', '-g', '*.java', '-e', '^package\\s+([\\w.]+)' }
-  local output = vim.system(vim.list_extend(command, vim.tbl_keys(new_directories)), { text = true }):wait().stdout
-  ---@type table<string, string> directory of each folder
-  local directory_by_folder = {}
-  for line in vim.gsplit(output, '\n', { trimempty = true }) do
-    local path, package_name = line:match('^(.*):([%w_.]+)$')
-    local folder = vim.fs.dirname(path)
-    local directory = directory_by_folder[folder] or folder
-    while not new_directories[directory] and vim.fs.dirname(directory) ~= directory do
-      directory = vim.fs.dirname(directory)
-    end
-    directory_by_folder[folder] = directory
-    files_by_package[package_name] = files_by_package[package_name] or {}
-    table.insert(files_by_package[package_name], { path = path, directory = directory })
-  end
-end
-
 -- One search over the files of the packages in all source roots, not one for each root: Gradle
 -- splits `org.gradle.api` over 76 folders.
 ---@param package_names string[]
@@ -89,13 +52,12 @@ local function search_packages(source_path, package_names, symbol, types_only)
       end
     end
   end
-  index_packages(directories)
   ---@type table<string, { directory: string, package_name: string }>
   local file_by_path = {}
   local paths = {}
   for _, package_name in ipairs(package_names) do
-    for _, file in ipairs(files_by_package[package_name] or {}) do
-      if roots_by_directory[file.directory] and not file_by_path[file.path] then
+    for _, file in ipairs(sources.package_files(directories, package_name)) do
+      if not file_by_path[file.path] then
         file_by_path[file.path] = { directory = file.directory, package_name = package_name }
         table.insert(paths, file.path)
       end
