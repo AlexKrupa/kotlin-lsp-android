@@ -48,8 +48,12 @@ func run() error {
 	if len(os.Args) == 3 && os.Args[1] == "download" {
 		return download.Run(os.Args[2])
 	}
-	if len(os.Args) == 3 && os.Args[1] == "watch" {
-		return server.Watch(os.Args[2])
+	if len(os.Args) == 4 && os.Args[1] == "watch" {
+		idleStop, err := time.ParseDuration(os.Args[3])
+		if err != nil {
+			return fmt.Errorf("watch idle stop: %w", err)
+		}
+		return server.Watch(os.Args[2], idleStop)
 	}
 	if len(os.Args) > 1 && os.Args[1] == "variant" {
 		rootPath, err := findRoot()
@@ -155,7 +159,7 @@ func startServer(rootPath string) (net.Conn, []lsp.Project, error) {
 	if err != nil {
 		return nil, nil, err
 	}
-	if err := server.StartWatch(cacheDir); err != nil {
+	if err := server.StartWatch(cacheDir, read.IdleStop); err != nil {
 		fmt.Fprintf(os.Stderr, "kotlin-lsp-android: idle stop: %v\n", err)
 	}
 	if err := download.Start(cacheDir); err != nil {

@@ -11,14 +11,16 @@ import (
 
 func shortWatch(t *testing.T) {
 	t.Helper()
-	defaultInterval, defaultIdle, defaultRestore := watchInterval, idleTimeout, restoreInterval
-	watchInterval, idleTimeout, restoreInterval = 20*time.Millisecond, 200*time.Millisecond, 10*time.Millisecond
-	t.Cleanup(func() { watchInterval, idleTimeout, restoreInterval = defaultInterval, defaultIdle, defaultRestore })
+	defaultInterval, defaultRestore := watchInterval, restoreInterval
+	watchInterval, restoreInterval = 20*time.Millisecond, 10*time.Millisecond
+	t.Cleanup(func() { watchInterval, restoreInterval = defaultInterval, defaultRestore })
 }
 
-func watch(cacheDir string) chan error {
+const testIdleStop = 200 * time.Millisecond
+
+func watch(cacheDir string, idleStop time.Duration) chan error {
 	done := make(chan error, 1)
-	go func() { done <- Watch(cacheDir) }()
+	go func() { done <- Watch(cacheDir, idleStop) }()
 	return done
 }
 
@@ -48,7 +50,7 @@ func TestWatchStopsServerWithNoClient(t *testing.T) {
 	cacheDir := newCacheDir(t)
 	ensure(t, cacheDir).Close()
 
-	waitDone(t, watch(cacheDir), 5*time.Second)
+	waitDone(t, watch(cacheDir, testIdleStop), 5*time.Second)
 
 	if serverRuns(cacheDir) {
 		t.Fatal("server runs after the idle timeout")
@@ -60,8 +62,8 @@ func TestWatchKeepsServerWhileClientIsConnected(t *testing.T) {
 	cacheDir := newCacheDir(t)
 	conn := ensure(t, cacheDir)
 
-	done := watch(cacheDir)
-	time.Sleep(3 * idleTimeout)
+	done := watch(cacheDir, testIdleStop)
+	time.Sleep(3 * testIdleStop)
 
 	if !serverRuns(cacheDir) {
 		t.Fatal("server stopped while a client was connected")
@@ -77,11 +79,11 @@ func TestWatchCountsIdleTimeFromLastClient(t *testing.T) {
 	shortWatch(t)
 	cacheDir := newCacheDir(t)
 	conn := ensure(t, cacheDir)
-	done := watch(cacheDir)
-	time.Sleep(3 * idleTimeout)
+	done := watch(cacheDir, testIdleStop)
+	time.Sleep(3 * testIdleStop)
 
 	conn.Close()
-	time.Sleep(idleTimeout / 2)
+	time.Sleep(testIdleStop / 2)
 
 	if !serverRuns(cacheDir) {
 		t.Fatal("server stopped before the idle timeout after the last client")
@@ -93,10 +95,10 @@ func TestWatchExitsWhenAnotherWatcherRuns(t *testing.T) {
 	shortWatch(t)
 	cacheDir := newCacheDir(t)
 	conn := ensure(t, cacheDir)
-	first := watch(cacheDir)
+	first := watch(cacheDir, testIdleStop)
 
 	time.Sleep(5 * watchInterval)
-	waitDone(t, watch(cacheDir), time.Second)
+	waitDone(t, watch(cacheDir, testIdleStop), time.Second)
 
 	conn.Close()
 	waitDone(t, first, 5*time.Second)
@@ -104,14 +106,13 @@ func TestWatchExitsWhenAnotherWatcherRuns(t *testing.T) {
 
 func TestWatchRestoresDeletedInitScript(t *testing.T) {
 	shortWatch(t)
-	idleTimeout = time.Hour
 	cacheDir := newCacheDir(t)
 	conn := ensure(t, cacheDir)
 	scriptPath, err := initscript.Write(cacheDir)
 	if err != nil {
 		t.Fatal(err)
 	}
-	done := watch(cacheDir)
+	done := watch(cacheDir, time.Hour)
 
 	if err := os.Remove(scriptPath); err != nil {
 		t.Fatal(err)
@@ -130,10 +131,9 @@ func TestWatchRestoresDeletedInitScript(t *testing.T) {
 
 func TestWatchExitsWhenServerStops(t *testing.T) {
 	shortWatch(t)
-	idleTimeout = time.Hour
 	cacheDir := newCacheDir(t)
 	ensure(t, cacheDir).Close()
-	done := watch(cacheDir)
+	done := watch(cacheDir, time.Hour)
 
 	if err := Stop(cacheDir); err != nil {
 		t.Fatalf("Stop returned error: %v", err)
@@ -147,7 +147,7 @@ func TestEnsureStartsNewServerAfterIdleStop(t *testing.T) {
 	cacheDir := newCacheDir(t)
 	ensure(t, cacheDir).Close()
 	firstPid := readFile(t, filepath.Join(cacheDir, "pid"))
-	waitDone(t, watch(cacheDir), 5*time.Second)
+	waitDone(t, watch(cacheDir, testIdleStop), 5*time.Second)
 
 	ensure(t, cacheDir)
 

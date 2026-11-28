@@ -5,6 +5,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 func writeProperties(t *testing.T, content string) string {
@@ -73,15 +74,15 @@ func TestReadGivesJavaHomeVariableWithoutKey(t *testing.T) {
 	}
 }
 
-func TestReadGivesNoValuesWithoutFile(t *testing.T) {
+func TestReadGivesDefaultsWithoutFile(t *testing.T) {
 	t.Setenv("JAVA_HOME", "")
 	read, err := Read(t.TempDir())
 
 	if err != nil {
 		t.Fatalf("Read returned error: %v", err)
 	}
-	if read != (Properties{}) {
-		t.Fatalf("properties = %+v, want no values", read)
+	if read != (Properties{IdleStop: time.Hour}) {
+		t.Fatalf("properties = %+v, want only the default idle stop", read)
 	}
 }
 
@@ -105,6 +106,47 @@ func TestReadRejectsInvalidFiles(t *testing.T) {
 			if !strings.Contains(err.Error(), want) {
 				t.Errorf("Read(%q) error %q does not contain %s", content, err, want)
 			}
+		}
+	}
+}
+
+func TestReadParsesIdleStop(t *testing.T) {
+	root := writeProperties(t, "idle-stop=30m\n")
+
+	read, err := Read(root)
+
+	if err != nil {
+		t.Fatalf("Read returned error: %v", err)
+	}
+	if read.IdleStop != 30*time.Minute {
+		t.Fatalf("idle stop = %s, want 30m", read.IdleStop)
+	}
+}
+
+func TestReadDefaultsIdleStop(t *testing.T) {
+	for name, root := range map[string]string{
+		"no file": t.TempDir(),
+		"no key":  writeProperties(t, "heap=6g\n"),
+	} {
+		read, err := Read(root)
+
+		if err != nil {
+			t.Fatalf("%s: Read returned error: %v", name, err)
+		}
+		if read.IdleStop != time.Hour {
+			t.Errorf("%s: idle stop = %s, want 1h", name, read.IdleStop)
+		}
+	}
+}
+
+func TestReadRejectsInvalidIdleStop(t *testing.T) {
+	for _, value := range []string{"0", "-1m", "abc", "30"} {
+		root := writeProperties(t, "idle-stop="+value+"\n")
+
+		_, err := Read(root)
+
+		if err == nil || !strings.Contains(err.Error(), "idle-stop") || !strings.Contains(err.Error(), ":1:") {
+			t.Errorf("idle-stop=%s: error = %v, want an error with idle-stop and :1:", value, err)
 		}
 	}
 }

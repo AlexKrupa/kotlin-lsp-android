@@ -17,14 +17,13 @@ import (
 // These are variables so that tests can make them shorter.
 var (
 	watchInterval = time.Minute
-	idleTimeout   = time.Hour
 	// kotlin-lsp deletes its init scripts after each import. The next import can start 0.5 s after a
 	// build script change.
 	restoreInterval = 200 * time.Millisecond
 )
 
 // StartWatch starts Watch in a background process that outlives the client.
-func StartWatch(cacheDir string) error {
+func StartWatch(cacheDir string, idleStop time.Duration) error {
 	executable, err := os.Executable()
 	if err != nil {
 		return fmt.Errorf("find own executable: %w", err)
@@ -35,7 +34,7 @@ func StartWatch(cacheDir string) error {
 		return fmt.Errorf("open watch log %s: %w", logPath, err)
 	}
 	defer log.Close()
-	child := exec.Command(executable, "watch", cacheDir)
+	child := exec.Command(executable, "watch", cacheDir, idleStop.String())
 	child.Stdout = log
 	child.Stderr = log
 	child.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
@@ -45,9 +44,10 @@ func StartWatch(cacheDir string) error {
 	return child.Process.Release()
 }
 
-// Watch stops the server of cacheDir after idleTimeout with no client, and writes the init script
-// again when it is missing. If another Watch runs for cacheDir, it returns at once.
-func Watch(cacheDir string) error {
+// Watch stops the server of cacheDir after idleStop with no client, and writes the init script
+// again when it is missing. At its start, it removes the caches of roots that no longer exist. If
+// another Watch runs for cacheDir, it returns at once.
+func Watch(cacheDir string, idleStop time.Duration) error {
 	watchLock, err := lockFile(filepath.Join(cacheDir, "watch.lock"), syscall.LOCK_EX|syscall.LOCK_NB)
 	if errors.Is(err, syscall.EWOULDBLOCK) {
 		return nil
@@ -69,7 +69,7 @@ func Watch(cacheDir string) error {
 				fmt.Fprintf(os.Stderr, "kotlin-lsp-android: restore init script: %v\n", err)
 			}
 		case <-idleCheck.C:
-			stopped, err := stopIfIdle(cacheDir, &lastClientTime)
+			stopped, err := stopIfIdle(cacheDir, idleStop, &lastClientTime)
 			if stopped || err != nil {
 				return err
 			}
@@ -78,7 +78,7 @@ func Watch(cacheDir string) error {
 }
 
 // stopIfIdle holds the start lock, so that no client connects during the check and the stop.
-func stopIfIdle(cacheDir string, lastClientTime *time.Time) (stopped bool, err error) {
+func stopIfIdle(cacheDir string, idleStop time.Duration, lastClientTime *time.Time) (stopped bool, err error) {
 	lock, err := lockStart(cacheDir)
 	if err != nil {
 		return false, err
@@ -98,7 +98,7 @@ func stopIfIdle(cacheDir string, lastClientTime *time.Time) (stopped bool, err e
 		return false, err
 	}
 	clients.Close()
-	if time.Since(*lastClientTime) < idleTimeout {
+	if time.Since(*lastClientTime) < idleStop {
 		return false, nil
 	}
 	if err := Stop(cacheDir); err != nil {
