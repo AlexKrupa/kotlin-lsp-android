@@ -169,19 +169,10 @@ script model, which the plugin writes with `kotlin-lsp script-model` after each 
 
 ## Tests
 
-Go tests: `go test ./...`
-
-Init script tests, with `ANDROID_HOME` set: `cd gradle-test && ./gradlew test`
-
-Lua tests, with no user configuration:
-
-```sh
-nvim --clean --headless -l tests/jar_spec.lua
-nvim --clean --headless -l tests/retry_spec.lua
-nvim --clean --headless -l tests/root_spec.lua
-nvim --clean --headless -l tests/script_lookup_spec.lua
-nvim --clean --headless -l tests/script_model_spec.lua
-nvim --clean --headless -l tests/sources_spec.lua
-nvim --clean --headless -l tests/start_spec.lua
-nvim --clean --headless -l tests/variant_spec.lua
-```
+| Command | Runs |
+| ------- | ---- |
+| `make check` | `make lint`, `make test`, and `make test-lua` |
+| `make lint` | [golangci-lint](https://golangci-lint.run) with `.golangci.yml` |
+| `make test` | Go tests with the race detector |
+| `make test-lua` | Neovim plugin tests, with no user configuration |
+| `make test-gradle` | Init script tests. `ANDROID_HOME` must be set |
