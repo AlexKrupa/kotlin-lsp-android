@@ -94,7 +94,7 @@ func startServer(t *testing.T, root, cacheDir string) string {
 			return
 		}
 		if pid, err := strconv.Atoi(strings.TrimSpace(string(content))); err == nil {
-			syscall.Kill(pid, syscall.SIGKILL)
+			_ = syscall.Kill(pid, syscall.SIGKILL)
 		}
 	})
 	content, err := os.ReadFile(filepath.Join(cacheDir, "port"))

@@ -26,7 +26,7 @@ func TestReadMessageReturnsEOFAtEnd(t *testing.T) {
 
 	_, err := ReadMessage(reader)
 
-	if err != io.EOF {
+	if err != io.EOF { //nolint:errorlint // ReadMessage returns the bare io.EOF.
 		t.Fatalf("err = %v, want io.EOF", err)
 	}
 }

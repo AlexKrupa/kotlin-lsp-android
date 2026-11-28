@@ -48,7 +48,7 @@ func newCacheDir(t *testing.T) string {
 			return
 		}
 		if pid, err := strconv.Atoi(string(content)); err == nil {
-			syscall.Kill(pid, syscall.SIGKILL)
+			_ = syscall.Kill(pid, syscall.SIGKILL)
 		}
 	})
 	return cacheDir

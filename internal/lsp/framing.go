@@ -2,6 +2,7 @@ package lsp
 
 import (
 	"bufio"
+	"errors"
 	"fmt"
 	"io"
 	"net/textproto"
@@ -12,7 +13,7 @@ import (
 func ReadMessage(r *bufio.Reader) ([]byte, error) {
 	headers, err := textproto.NewReader(r).ReadMIMEHeader()
 	if err != nil {
-		if err == io.EOF && len(headers) == 0 {
+		if errors.Is(err, io.EOF) && len(headers) == 0 {
 			return nil, io.EOF
 		}
 		return nil, fmt.Errorf("read LSP headers: %w", err)

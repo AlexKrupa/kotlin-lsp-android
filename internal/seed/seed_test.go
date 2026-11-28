@@ -113,7 +113,11 @@ func exists(path string) bool {
 func run(t *testing.T, rootPath string) (Result, string) {
 	t.Helper()
 	cacheDir := root.CacheDir(rootPath)
-	t.Cleanup(func() { server.Stop(cacheDir) })
+	t.Cleanup(func() {
+		if err := server.Stop(cacheDir); err != nil {
+			t.Error(err)
+		}
+	})
 	return Run(rootPath, cacheDir, os.Environ()), cacheDir
 }
 

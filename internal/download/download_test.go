@@ -34,7 +34,9 @@ func zipOf(t *testing.T, files map[string]string) []byte {
 		if err != nil {
 			t.Fatal(err)
 		}
-		entry.Write([]byte(content))
+		if _, err := entry.Write([]byte(content)); err != nil {
+			t.Fatal(err)
+		}
 	}
 	if err := writer.Close(); err != nil {
 		t.Fatal(err)
@@ -56,9 +58,13 @@ func serve(t *testing.T, version string, archive []byte, checksum string) *atomi
 		requests.Add(1)
 		switch r.URL.Path {
 		case base:
-			w.Write(archive)
+			if _, err := w.Write(archive); err != nil {
+				t.Error(err)
+			}
 		case base + ".sha256":
-			w.Write([]byte(checksum))
+			if _, err := w.Write([]byte(checksum)); err != nil {
+				t.Error(err)
+			}
 		default:
 			http.NotFound(w, r)
 		}
@@ -130,13 +136,19 @@ func TestGradleSourcesExtractsSrcMainOnly(t *testing.T) {
 
 	target := filepath.Join(cacheRoot, "gradle-sources", "gradle-9.7.0")
 	var files []string
-	filepath.WalkDir(target, func(path string, entry os.DirEntry, err error) error {
-		if err == nil && !entry.IsDir() {
+	err := filepath.WalkDir(target, func(path string, entry os.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		if !entry.IsDir() {
 			relative, _ := filepath.Rel(target, path)
 			files = append(files, relative)
 		}
 		return nil
 	})
+	if err != nil {
+		t.Fatal(err)
+	}
 	want := filepath.Join("a", "src", "main", "java", "A.java")
 	if len(files) != 1 || files[0] != want {
 		t.Errorf("extracted files = %v, want [%s]", files, want)
@@ -173,7 +185,9 @@ func TestGradleSourcesSkipsExistingFolder(t *testing.T) {
 	cacheRoot := t.TempDir()
 	t.Setenv("KOTLIN_LSP_CACHE", cacheRoot)
 	requests := serve(t, "9.7.0", nil, "")
-	os.MkdirAll(filepath.Join(cacheRoot, "gradle-sources", "gradle-9.7.0"), 0o755)
+	if err := os.MkdirAll(filepath.Join(cacheRoot, "gradle-sources", "gradle-9.7.0"), 0o755); err != nil {
+		t.Fatal(err)
+	}
 	cacheDir := filepath.Join(cacheRoot, "key")
 	writeMissing(t, cacheDir, `{"androidPlatforms": [], "gradleVersions": ["9.7.0"]}`)
 

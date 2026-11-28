@@ -33,7 +33,7 @@ func copyToClient(conn net.Conn, clientOut io.Writer, failures chan<- struct{}, 
 	checked := false
 	for {
 		body, err := lsp.ReadMessage(reader)
-		if err == io.EOF {
+		if errors.Is(err, io.EOF) {
 			return ErrServerClosed
 		}
 		if err != nil {
@@ -72,7 +72,7 @@ func copyToServer(clientIn io.Reader, conn net.Conn, root string, projects []lsp
 	rewritten := false
 	for {
 		body, err := lsp.ReadMessage(reader)
-		if err == io.EOF {
+		if errors.Is(err, io.EOF) {
 			return nil
 		}
 		if err != nil {

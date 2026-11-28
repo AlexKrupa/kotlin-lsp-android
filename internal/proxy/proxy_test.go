@@ -43,7 +43,11 @@ func TestProxyRewritesInitializeAndCopiesBothWays(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Ensure returned error: %v", err)
 	}
-	t.Cleanup(func() { server.Stop(cacheDir) })
+	t.Cleanup(func() {
+		if err := server.Stop(cacheDir); err != nil {
+			t.Error(err)
+		}
+	})
 	clientIn, toProxy := io.Pipe()
 	fromProxy, clientOut := io.Pipe()
 	projects := []lsp.Project{{Type: "gradle", Path: "file:///project"}}
@@ -122,11 +126,15 @@ func TestProxySignalsFailedImportAndCopiesMessage(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Ensure returned error: %v", err)
 	}
-	t.Cleanup(func() { server.Stop(cacheDir) })
+	t.Cleanup(func() {
+		if err := server.Stop(cacheDir); err != nil {
+			t.Error(err)
+		}
+	})
 	clientIn, toProxy := io.Pipe()
 	fromProxy, clientOut := io.Pipe()
 	failures := make(chan struct{}, 1)
-	go Run(clientIn, clientOut, conn, "/project", nil, failures, noCheck)
+	go func() { _ = Run(clientIn, clientOut, conn, "/project", nil, failures, noCheck) }()
 	replies := bufio.NewReader(fromProxy)
 	if err := lsp.WriteMessage(toProxy, []byte(`{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}`)); err != nil {
 		t.Fatalf("write initialize: %v", err)
@@ -158,7 +166,11 @@ func TestProxyStopsAfterFailedCheck(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Ensure returned error: %v", err)
 	}
-	t.Cleanup(func() { server.Stop(cacheDir) })
+	t.Cleanup(func() {
+		if err := server.Stop(cacheDir); err != nil {
+			t.Error(err)
+		}
+	})
 	clientIn, toProxy := io.Pipe()
 	defer toProxy.Close()
 	fromProxy, clientOut := io.Pipe()

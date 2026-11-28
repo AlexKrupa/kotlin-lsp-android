@@ -126,7 +126,9 @@ func TestFailedPrepareLeavesNoJsonProject(t *testing.T) {
 	root, cacheDir := t.TempDir(), t.TempDir()
 	fakeGradlew(t, root, "exit 3")
 
-	Prepare(root, filepath.Join(cacheDir, "script.gradle"), os.Environ())
+	if err := Prepare(root, filepath.Join(cacheDir, "script.gradle"), os.Environ()); err == nil {
+		t.Fatal("Prepare returned no error for a failed Gradle run")
+	}
 	projects := Projects(root, cacheDir)
 
 	if len(projects) != 1 || projects[0].Type != "gradle" {

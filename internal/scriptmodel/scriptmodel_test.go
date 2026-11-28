@@ -165,7 +165,9 @@ func TestRunWaitsForLock(t *testing.T) {
 	released := make(chan time.Time, 1)
 	go func() {
 		time.Sleep(300 * time.Millisecond)
-		os.WriteFile(modelPath, []byte("from holder"), 0o644)
+		if err := os.WriteFile(modelPath, []byte("from holder"), 0o644); err != nil {
+			t.Error(err)
+		}
 		released <- time.Now()
 		lock.Close()
 	}()

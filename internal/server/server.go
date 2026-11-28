@@ -221,7 +221,7 @@ func start(root, cacheDir string, env []string) (net.Conn, error) {
 			return nil, fmt.Errorf("server for %s does not listen after %s, see %s", root, startTimeout, logPath)
 		}
 		select {
-		case <-exited:
+		case <-exited: //nolint:errcheck // ProcessState has the exit status, also for a nil error.
 			return nil, fmt.Errorf("server for %s exited before it listened (%s), see %s", root, command.ProcessState, logPath)
 		case <-time.After(pollInterval):
 		}
@@ -342,7 +342,7 @@ func CheckWatcher(cacheDir string) error {
 	}
 	if failed {
 		failure := fmt.Errorf("the server cannot watch files. macOS allows 1024 file event (FSEvents) clients, and all are in use. "+
-			"Stop unused watchers, for example `git fsmonitor--daemon` (`pgrep -fl fsmonitor--daemon`), then start the client again. See %s.", logPath)
+			"Stop unused watchers, for example `git fsmonitor--daemon` (`pgrep -fl fsmonitor--daemon`), then start the client again. See %s", logPath)
 		return errors.Join(failure, Stop(cacheDir))
 	}
 	// The next check reads the end again, because a write can split the text over two checks.

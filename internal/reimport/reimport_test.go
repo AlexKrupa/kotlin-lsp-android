@@ -187,7 +187,7 @@ func TestGitDisablesFsmonitor(t *testing.T) {
 		t.Skipf("git has no fsmonitor daemon: %s", output)
 	}
 	runGit(t, root, "config", "core.fsmonitor", "true")
-	t.Cleanup(func() { exec.Command("git", "-C", root, "fsmonitor--daemon", "stop").Run() })
+	t.Cleanup(func() { _ = exec.Command("git", "-C", root, "fsmonitor--daemon", "stop").Run() })
 
 	if _, err := treeState(root); err != nil {
 		t.Fatalf("treeState returned error: %v", err)
