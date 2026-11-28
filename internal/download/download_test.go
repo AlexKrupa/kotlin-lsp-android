@@ -281,6 +281,7 @@ func TestStartRunsDownloadChildAndLogsItsOutput(t *testing.T) {
 	cacheRoot := t.TempDir()
 	t.Setenv("KOTLIN_LSP_CACHE", cacheRoot)
 	cacheDir := filepath.Join(cacheRoot, "key")
+	writeMissing(t, cacheDir, `{"androidPlatforms": [], "gradleVersions": []}`)
 
 	if err := Start(cacheDir); err != nil {
 		t.Fatal(err)
@@ -297,5 +298,56 @@ func TestStartRunsDownloadChildAndLogsItsOutput(t *testing.T) {
 			t.Fatalf("download.log = %q, want it to contain %q", log, want)
 		}
 		time.Sleep(20 * time.Millisecond)
+	}
+}
+
+// startLogged reports whether Start launched a child. Start creates the log only for a child.
+func startLogged(t *testing.T, cacheRoot, cacheDir string) bool {
+	t.Helper()
+	logPath := filepath.Join(cacheRoot, "download.log")
+	if err := os.Remove(logPath); err != nil && !os.IsNotExist(err) {
+		t.Fatal(err)
+	}
+	if err := Start(cacheDir); err != nil {
+		t.Fatal(err)
+	}
+	_, err := os.Stat(logPath)
+	return err == nil
+}
+
+func TestStartSkipsWithoutMissingSourcesList(t *testing.T) {
+	cacheRoot := t.TempDir()
+	t.Setenv("KOTLIN_LSP_CACHE", cacheRoot)
+
+	if startLogged(t, cacheRoot, filepath.Join(cacheRoot, "key")) {
+		t.Fatal("Start launched a download with no list of missing sources")
+	}
+}
+
+func TestStartSkipsListOfLastStart(t *testing.T) {
+	cacheRoot := t.TempDir()
+	t.Setenv("KOTLIN_LSP_CACHE", cacheRoot)
+	cacheDir := filepath.Join(cacheRoot, "key")
+	writeMissing(t, cacheDir, `{"androidPlatforms": [], "gradleVersions": []}`)
+	startLogged(t, cacheRoot, cacheDir)
+
+	if startLogged(t, cacheRoot, cacheDir) {
+		t.Fatal("Start launched a second download for the same list")
+	}
+}
+
+func TestStartRunsAgainAfterNewList(t *testing.T) {
+	cacheRoot := t.TempDir()
+	t.Setenv("KOTLIN_LSP_CACHE", cacheRoot)
+	cacheDir := filepath.Join(cacheRoot, "key")
+	writeMissing(t, cacheDir, `{"androidPlatforms": [], "gradleVersions": []}`)
+	startLogged(t, cacheRoot, cacheDir)
+	later := time.Now().Add(time.Second)
+	if err := os.Chtimes(filepath.Join(cacheDir, "missing-sources.json"), later, later); err != nil {
+		t.Fatal(err)
+	}
+
+	if !startLogged(t, cacheRoot, cacheDir) {
+		t.Fatal("Start launched no download for a new list")
 	}
 }

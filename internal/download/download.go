@@ -30,7 +30,21 @@ type missingSources struct {
 	GradleVersions   []string `json:"gradleVersions"`
 }
 
+// Start runs Run in a background process, only for a list of missing sources that an import wrote
+// after the last start.
 func Start(cacheDir string) error {
+	missingPath := filepath.Join(cacheDir, missingFileName)
+	missingInfo, err := os.Stat(missingPath)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return fmt.Errorf("read time of %s: %w", missingPath, err)
+	}
+	startedPath := filepath.Join(cacheDir, startedFileName)
+	if startedInfo, err := os.Stat(startedPath); err == nil && startedInfo.ModTime().Equal(missingInfo.ModTime()) {
+		return nil
+	}
 	executable, err := os.Executable()
 	if err != nil {
 		return fmt.Errorf("find own executable: %w", err)
@@ -52,8 +66,24 @@ func Start(cacheDir string) error {
 	if err := child.Start(); err != nil {
 		return fmt.Errorf("start download process %s: %w", executable, err)
 	}
-	return child.Process.Release()
+	if err := child.Process.Release(); err != nil {
+		return err
+	}
+	// The time of the list, not the current time, so that a coarse file time cannot hide a new list.
+	if err := os.WriteFile(startedPath, nil, 0o644); err != nil {
+		return fmt.Errorf("write %s: %w", startedPath, err)
+	}
+	if err := os.Chtimes(startedPath, missingInfo.ModTime(), missingInfo.ModTime()); err != nil {
+		return fmt.Errorf("set the list time on %s: %w", startedPath, err)
+	}
+	return nil
 }
+
+const (
+	missingFileName = "missing-sources.json"
+	// The time of the list of missing sources at the last start.
+	startedFileName = "download-started"
+)
 
 // Run waits for the lock, because the download that holds it can be for another root.
 func Run(cacheDir string) error {
@@ -71,7 +101,7 @@ func Run(cacheDir string) error {
 		return fmt.Errorf("lock %s: %w", lockPath, err)
 	}
 
-	missingPath := filepath.Join(cacheDir, "missing-sources.json")
+	missingPath := filepath.Join(cacheDir, missingFileName)
 	data, err := os.ReadFile(missingPath)
 	if errors.Is(err, os.ErrNotExist) {
 		return nil
