@@ -91,9 +91,23 @@ func (file workspaceFile) expectNoTouch(t *testing.T) {
 	}
 }
 
-func start(root string, file workspaceFile) chan<- struct{} {
+// Call start after shortIntervals, because Run must return before the intervals change back.
+func start(t *testing.T, root string, file workspaceFile) chan<- struct{} {
+	t.Helper()
 	failures := make(chan struct{}, 1)
-	go Run(root, file.path, failures)
+	done := make(chan struct{})
+	go func() {
+		Run(root, file.path, failures)
+		close(done)
+	}()
+	t.Cleanup(func() {
+		close(failures)
+		select {
+		case <-done:
+		case <-time.After(5 * time.Second):
+			t.Error("Run did not return after the end of the failures")
+		}
+	})
 	return failures
 }
 
@@ -101,7 +115,7 @@ func TestRunTouchesWorkspaceFileAfterChangeOfFailedRoot(t *testing.T) {
 	shortIntervals(t)
 	root := gitRepo(t)
 	file := newWorkspaceFile(t)
-	failures := start(root, file)
+	failures := start(t, root, file)
 	writeFile(t, root, "build.gradle.kts", "plugins { id(\"a\") }\n")
 	file.expectNoTouch(t)
 
@@ -116,7 +130,7 @@ func TestRunWaitsForNextFailureAfterTouch(t *testing.T) {
 	shortIntervals(t)
 	root := gitRepo(t)
 	file := newWorkspaceFile(t)
-	failures := start(root, file)
+	failures := start(t, root, file)
 	failures <- struct{}{}
 	time.Sleep(firstStateTime)
 	writeFile(t, root, "build.gradle.kts", "plugins { id(\"a\") }\n")
@@ -136,7 +150,7 @@ func TestRunTouchesWorkspaceFileAfterCommit(t *testing.T) {
 	shortIntervals(t)
 	root := gitRepo(t)
 	file := newWorkspaceFile(t)
-	failures := start(root, file)
+	failures := start(t, root, file)
 	failures <- struct{}{}
 	time.Sleep(firstStateTime)
 
@@ -149,7 +163,7 @@ func TestRunDoesNotTouchOutsideGit(t *testing.T) {
 	shortIntervals(t)
 	root := t.TempDir()
 	file := newWorkspaceFile(t)
-	failures := start(root, file)
+	failures := start(t, root, file)
 	failures <- struct{}{}
 	time.Sleep(firstStateTime)
 
