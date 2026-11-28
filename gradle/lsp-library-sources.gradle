@@ -318,6 +318,10 @@ abstract class LspLibrarySourcesTask extends DefaultTask {
             androidPlatforms: missingPlatforms,
             gradleVersions  : missingGradleVersions,
         ])
+        // `script-model` runs only for a model older than this file.
+        def lastImport = new File(outputDir, 'last-import')
+        lastImport.createNewFile()
+        lastImport.setLastModified(System.currentTimeMillis())
     }
 
     static List<Map> rootsOf(Collection<String> classes, Collection<String> sources) {

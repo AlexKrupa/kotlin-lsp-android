@@ -19,7 +19,8 @@ import (
 const stderrLineCount = 20
 
 // Run waits for the lock, because another run can write the model for the same root. If that
-// run wrote the model during the wait, Run does not run again.
+// run wrote the model during the wait, Run does not run again. Run also does not run when the
+// model is from the last import: the init script sets the time of `last-import` at each import.
 func Run(root, cacheDir string) error {
 	folder := filepath.Join(cacheDir, "library-sources")
 	homePath := filepath.Join(folder, "gradle-home.txt")
@@ -33,13 +34,19 @@ func Run(root, cacheDir string) error {
 	gradleHome := strings.TrimSpace(string(homeBytes))
 	modelPath := filepath.Join(folder, "gradle-scripts.json")
 
+	// Read before the run, so that an import during the run starts the next run.
+	importTime := modifiedTime(filepath.Join(cacheDir, "last-import"))
 	modifiedBefore := modifiedTime(modelPath)
 	lock, err := lockFile(filepath.Join(cacheDir, "script-model.lock"))
 	if err != nil {
 		return err
 	}
 	defer lock.Close()
-	if !modifiedTime(modelPath).Equal(modifiedBefore) {
+	modelTime := modifiedTime(modelPath)
+	if !modelTime.Equal(modifiedBefore) {
+		return nil
+	}
+	if !importTime.IsZero() && !modelTime.Before(importTime) {
 		return nil
 	}
 
@@ -73,6 +80,12 @@ func Run(root, cacheDir string) error {
 	}
 	if err := os.Rename(output.Name(), modelPath); err != nil {
 		return fmt.Errorf("rename %s to %s: %w", output.Name(), modelPath, err)
+	}
+	if importTime.IsZero() {
+		return nil
+	}
+	if err := os.Chtimes(modelPath, importTime, importTime); err != nil {
+		return fmt.Errorf("set the import time on %s: %w", modelPath, err)
 	}
 	return nil
 }

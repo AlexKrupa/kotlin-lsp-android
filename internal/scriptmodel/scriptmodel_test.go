@@ -196,3 +196,110 @@ func TestRunFailsWithoutJava(t *testing.T) {
 		t.Fatalf("error = %v, want java and PATH", err)
 	}
 }
+
+// countingJava is a fake java that adds a line to marker at each run and then runs after. PATH
+// has only the fake java, so after needs absolute command paths.
+func countingJava(marker, after string) string {
+	return "#!/bin/sh\necho run >> '" + marker + "'\n" + after + "\nprintf '{}' > \"$6\"\n"
+}
+
+func runCount(t *testing.T, marker string) int {
+	t.Helper()
+	content, err := os.ReadFile(marker)
+	if os.IsNotExist(err) {
+		return 0
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	return strings.Count(string(content), "run\n")
+}
+
+func writeWithTime(t *testing.T, path string, modified time.Time) {
+	t.Helper()
+	if err := os.WriteFile(path, nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chtimes(path, modified, modified); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestRunSkipsModelNewerThanLastImport(t *testing.T) {
+	marker := filepath.Join(t.TempDir(), "runs")
+	useFakeJava(t, countingJava(marker, ""))
+	cacheDir, folder := newCache(t)
+	writeGradleHome(t, folder, "/gradle/home")
+	importTime := time.Now().Add(-time.Hour).Truncate(time.Second)
+	writeWithTime(t, filepath.Join(cacheDir, "last-import"), importTime)
+	writeWithTime(t, filepath.Join(folder, "gradle-scripts.json"), importTime.Add(time.Second))
+
+	if err := Run("/some/root", cacheDir); err != nil {
+		t.Fatal(err)
+	}
+
+	if count := runCount(t, marker); count != 0 {
+		t.Fatalf("client runs = %d, want 0", count)
+	}
+}
+
+func TestRunRunsAfterNewImport(t *testing.T) {
+	marker := filepath.Join(t.TempDir(), "runs")
+	useFakeJava(t, countingJava(marker, ""))
+	cacheDir, folder := newCache(t)
+	writeGradleHome(t, folder, "/gradle/home")
+	modelTime := time.Now().Add(-time.Hour).Truncate(time.Second)
+	importTime := modelTime.Add(time.Second)
+	modelPath := filepath.Join(folder, "gradle-scripts.json")
+	writeWithTime(t, modelPath, modelTime)
+	writeWithTime(t, filepath.Join(cacheDir, "last-import"), importTime)
+
+	if err := Run("/some/root", cacheDir); err != nil {
+		t.Fatal(err)
+	}
+
+	if count := runCount(t, marker); count != 1 {
+		t.Fatalf("client runs = %d, want 1", count)
+	}
+	if modified := modifiedTime(modelPath); !modified.Equal(importTime) {
+		t.Fatalf("model time = %v, want the import time %v", modified, importTime)
+	}
+}
+
+func TestRunRunsWithoutLastImport(t *testing.T) {
+	marker := filepath.Join(t.TempDir(), "runs")
+	useFakeJava(t, countingJava(marker, ""))
+	cacheDir, folder := newCache(t)
+	writeGradleHome(t, folder, "/gradle/home")
+	writeWithTime(t, filepath.Join(folder, "gradle-scripts.json"), time.Now())
+
+	if err := Run("/some/root", cacheDir); err != nil {
+		t.Fatal(err)
+	}
+
+	if count := runCount(t, marker); count != 1 {
+		t.Fatalf("client runs = %d, want 1", count)
+	}
+}
+
+func TestRunRunsAgainAfterImportDuringRun(t *testing.T) {
+	marker := filepath.Join(t.TempDir(), "runs")
+	cacheDir, folder := newCache(t)
+	lastImport := filepath.Join(cacheDir, "last-import")
+	importTime := time.Now().Add(-time.Hour).Truncate(time.Second)
+	importDuringRun := "/usr/bin/touch -t " + importTime.Add(2*time.Second).Format("200601021504.05") + " '" + lastImport + "'"
+	useFakeJava(t, countingJava(marker, importDuringRun))
+	writeGradleHome(t, folder, "/gradle/home")
+	writeWithTime(t, lastImport, importTime)
+	if err := Run("/some/root", cacheDir); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := Run("/some/root", cacheDir); err != nil {
+		t.Fatal(err)
+	}
+
+	if count := runCount(t, marker); count != 2 {
+		t.Fatalf("client runs = %d, want 2", count)
+	}
+}

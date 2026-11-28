@@ -45,6 +45,7 @@ the folder `<cache root>/<key>/`. The key is the first 12 hex characters of `sha
 | `<key>/library-sources/workspace.json` | The libraries with their sources, for the server |
 | `<key>/library-sources/gradle-scripts.json` | The Gradle script model |
 | `<key>/download-started` | Has the time of `missing-sources.json` at the last start of the download. A newer list starts the download again. |
+| `<key>/last-import` | The time of the last import. The script model runs only after a new import. |
 | `download.log` | Log of the background downloads of the Android SDK and Gradle sources |
 
 kotlin-lsp keeps its index outside the cache root, in

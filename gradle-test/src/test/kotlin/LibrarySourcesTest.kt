@@ -186,6 +186,16 @@ class LibrarySourcesTest : FixtureBuildTest() {
     }
 
     @Test
+    fun writesLastImportFileAtImport() {
+        val projectDir = copyFixture("android")
+        val outputDir = File(tempDir, "out")
+
+        runInitScript(projectDir, outputDir)
+
+        assertTrue(File(outputDir, "last-import").isFile)
+    }
+
+    @Test
     fun selectsShortestDebugVariantByDefault() {
         val projectDir = copyFixture("android")
         val outputDir = File(tempDir, "out")
