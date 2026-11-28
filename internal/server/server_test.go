@@ -291,6 +291,70 @@ func TestCheckWatcherFindsFailureAcrossReadParts(t *testing.T) {
 	}
 }
 
+func writeLog(t *testing.T, cacheDir, name, content string) {
+	t.Helper()
+	if err := os.WriteFile(filepath.Join(cacheDir, name), []byte(content), 0o644); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestCheckWatcherSkipsCheckedPart(t *testing.T) {
+	cacheDir := newCacheDir(t)
+	writeLog(t, cacheDir, "server.log", "FileWatcherException\n"+strings.Repeat("x", 100))
+	writeLog(t, cacheDir, "watcher-checked", "25")
+
+	if err := CheckWatcher(cacheDir); err != nil {
+		t.Fatalf("CheckWatcher returned error: %v", err)
+	}
+}
+
+func TestCheckWatcherFindsFailureSplitOverChecks(t *testing.T) {
+	cacheDir := newCacheDir(t)
+	logPath := filepath.Join(cacheDir, "server.log")
+	writeLog(t, cacheDir, "server.log", "xxFileWatcher")
+	if err := CheckWatcher(cacheDir); err != nil {
+		t.Fatalf("first CheckWatcher returned error: %v", err)
+	}
+	file, err := os.OpenFile(logPath, os.O_APPEND|os.O_WRONLY, 0o644)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := file.WriteString("Exception\n"); err != nil {
+		t.Fatal(err)
+	}
+	file.Close()
+
+	if err := CheckWatcher(cacheDir); err == nil {
+		t.Fatal("second CheckWatcher returned no error")
+	}
+}
+
+func TestCheckWatcherResetsOffsetAtStart(t *testing.T) {
+	cacheDir := newCacheDir(t)
+	initialize(t, cacheDir, os.Environ())
+	if err := CheckWatcher(cacheDir); err != nil {
+		t.Fatalf("CheckWatcher of the normal server returned error: %v", err)
+	}
+	if err := Stop(cacheDir); err != nil {
+		t.Fatalf("Stop returned error: %v", err)
+	}
+	initialize(t, cacheDir, append(os.Environ(), "FAKE_SERVER_WATCHER_FAILURE=1"))
+
+	if err := CheckWatcher(cacheDir); err == nil {
+		t.Fatal("CheckWatcher of the failed server returned no error")
+	}
+}
+
+func TestCheckWatcherStartsAtZeroAfterOffsetPastEnd(t *testing.T) {
+	cacheDir := newCacheDir(t)
+	writeLog(t, cacheDir, "server.log", "FileWatcherException\n")
+	writeLog(t, cacheDir, "watcher-checked", "999999")
+
+	if err := CheckWatcher(cacheDir); err == nil {
+		t.Fatal("CheckWatcher returned no error")
+	}
+}
+
 const initializeRequest = `{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}`
 
 func shortIndexTimeout(t *testing.T) {

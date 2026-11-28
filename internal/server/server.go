@@ -170,6 +170,10 @@ func start(root, cacheDir string, env []string) (net.Conn, error) {
 		return nil, fmt.Errorf("open server log %s: %w", logPath, err)
 	}
 	defer logFile.Close()
+	checkedPath := filepath.Join(cacheDir, checkedFileName)
+	if err := os.Remove(checkedPath); err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return nil, fmt.Errorf("remove checked offset of the old log %s: %w", checkedPath, err)
+	}
 
 	command := exec.Command(serverPath(),
 		"--socket", "127.0.0.1:0",
@@ -312,38 +316,91 @@ func LoggedIndexDir(cacheDir string) (string, bool) {
 }
 
 // CheckWatcher stops a server that logged a file watcher failure, because such a server stays up
-// and answers no request of the next clients.
+// and answers no request of the next clients. It reads only the part of the log after the last
+// check.
 func CheckWatcher(cacheDir string) error {
 	logPath := filepath.Join(cacheDir, "server.log")
-	failed, err := logContains(logPath, watcherFailure)
-	if err != nil || !failed {
+	checkedPath := filepath.Join(cacheDir, checkedFileName)
+	failed, end, err := logContains(logPath, readOffset(checkedPath), watcherFailure)
+	if err != nil {
 		return err
 	}
-	failure := fmt.Errorf("the server cannot watch files. macOS allows 1024 file event (FSEvents) clients, and all are in use. "+
-		"Stop unused watchers, for example `git fsmonitor--daemon` (`pgrep -fl fsmonitor--daemon`), then start the client again. See %s.", logPath)
-	return errors.Join(failure, Stop(cacheDir))
+	if failed {
+		failure := fmt.Errorf("the server cannot watch files. macOS allows 1024 file event (FSEvents) clients, and all are in use. "+
+			"Stop unused watchers, for example `git fsmonitor--daemon` (`pgrep -fl fsmonitor--daemon`), then start the client again. See %s.", logPath)
+		return errors.Join(failure, Stop(cacheDir))
+	}
+	// The next check reads the end again, because a write can split the text over two checks.
+	return writeOffset(checkedPath, max(0, end-int64(len(watcherFailure)-1)))
 }
 
-func logContains(path, text string) (bool, error) {
+// The size of server.log that CheckWatcher read.
+const checkedFileName = "watcher-checked"
+
+func readOffset(path string) int64 {
+	content, err := os.ReadFile(path)
+	if err != nil {
+		return 0
+	}
+	offset, err := strconv.ParseInt(strings.TrimSpace(string(content)), 10, 64)
+	if err != nil || offset < 0 {
+		return 0
+	}
+	return offset
+}
+
+// writeOffset uses a temp file with a unique name, because two clients can check at the same time.
+func writeOffset(path string, offset int64) error {
+	temp, err := os.CreateTemp(filepath.Dir(path), filepath.Base(path)+"-*.tmp")
+	if err != nil {
+		return fmt.Errorf("create temp file for %s: %w", path, err)
+	}
+	_, writeErr := temp.WriteString(strconv.FormatInt(offset, 10))
+	if err := errors.Join(writeErr, temp.Close()); err != nil {
+		os.Remove(temp.Name())
+		return fmt.Errorf("write checked offset %s: %w", temp.Name(), err)
+	}
+	if err := os.Rename(temp.Name(), path); err != nil {
+		os.Remove(temp.Name())
+		return fmt.Errorf("rename %s to %s: %w", temp.Name(), path, err)
+	}
+	return nil
+}
+
+// end is the log size that logContains read up to.
+func logContains(path string, offset int64, text string) (found bool, end int64, err error) {
 	file, err := os.Open(path)
 	if err != nil {
-		return false, fmt.Errorf("open server log %s: %w", path, err)
+		return false, 0, fmt.Errorf("open server log %s: %w", path, err)
 	}
 	defer file.Close()
+	info, err := file.Stat()
+	if err != nil {
+		return false, 0, fmt.Errorf("read size of server log %s: %w", path, err)
+	}
+	// The log of a new server can be shorter than the offset of an older server.
+	if offset > info.Size() {
+		offset = 0
+	}
+	if _, err := file.Seek(offset, io.SeekStart); err != nil {
+		return false, 0, fmt.Errorf("seek server log %s to %d: %w", path, offset, err)
+	}
+	end = offset
 	// The search reads the log in parts, because the log of an import grows to gigabytes.
 	buffer := make([]byte, 1<<20)
 	keptSize := 0
 	for {
 		readSize, err := file.Read(buffer[keptSize:])
+		end += int64(readSize)
 		window := buffer[:keptSize+readSize]
 		if bytes.Contains(window, []byte(text)) {
-			return true, nil
+			return true, end, nil
 		}
 		if err == io.EOF {
-			return false, nil
+			return false, end, nil
 		}
 		if err != nil {
-			return false, fmt.Errorf("read server log %s: %w", path, err)
+			return false, end, fmt.Errorf("read server log %s: %w", path, err)
 		}
 		// The text can start in one part and end in the next.
 		keptSize = copy(buffer, window[len(window)-min(len(window), len(text)-1):])
