@@ -111,7 +111,7 @@ java-home=/Library/Java/JavaVirtualMachines/zulu-21.jdk/Contents/Home
 | Key | Value | Default |
 | --- | --- | --- |
 | `heap` | Maximum heap of the server, in the format of `-Xmx`, for example `6g` or `4096m`. The binary adds `-Xmx<heap>` to `IJ_JAVA_OPTIONS` of the server, not of Gradle. | 2 GB, from `-Xmx2048m` in the `intellij-server.vmoptions` file of Homebrew |
-| `java-home` | The JDK of all Gradle runs of the root: the import of the server, the library sources, and the model of the `.gradle.kts` files. The folder must contain `bin/java`. | `JAVA_HOME` of the client that starts the server. Without it, kotlin-lsp takes the newest installed JDK that the Gradle version supports. |
+| `java-home` | The JDK of all Gradle runs of the root: the import of the server, the library sources, and the model of the `.gradle.kts` files. The folder must contain `bin/java`. The analysis of the code also uses this JDK, but a module with a Gradle toolchain uses the JDK of the toolchain. | `JAVA_HOME` of the client that starts the server. Without it, kotlin-lsp takes the newest installed JDK that the Gradle version supports. |
 | `idle-stop` | Time with no client before the server stops, in the format of Go durations, for example `30m` or `2h`. | `1h` |
 
 The binary reads the file at each start of a server. A change applies after the next idle stop or a
