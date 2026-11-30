@@ -60,23 +60,27 @@ INFO - #c.i.l.s.w.LsWorkspaceKt - Index directory: <index folder>/index/kotlin-s
 
 ## Measurements
 
-In [nowinandroid](https://github.com/android/nowinandroid):
+In [nowinandroid](https://github.com/android/nowinandroid), with kotlin-lsp 271.3588.0. Each time
+starts at the start of the client.
 
 | Step | Time or size |
 | --- | --- |
-| New server start, until the server is ready | about 15 s |
-| Memory of a server | about 1.5 GB |
-| First definition result, with a warm-up | 1.9 s |
-| First definition result, without a warm-up | 4.7 s |
-| Warm-up of a new worktree with a copy of the main caches, until the server is ready | 17 s |
+| New server start with warm caches, until `intellij/ready-for-test` | about 32 s |
+| Memory of a server (RSS) | 2 GB after the start, 4.4 GB after a warm-up and a client |
+| First definition result, with a warm-up | 2.9 s |
+| First definition result, without a warm-up | 4.6 s |
+| Warm-up of a new worktree with a copy of the main caches | 13 s |
 | `R` jars, with a warm Gradle daemon and no changes (384 tasks of 32 modules) | about 2 s |
 | `script-model`, with a running Gradle daemon | about 1 s |
 
-A new linked worktree of nowinandroid, with kotlin-lsp 271.2085.0, and the definition of a project
-function (`NiaButton`):
+kotlin-lsp 271.3588.0 sends `intellij/ready-for-test` only after the diagnostics are ready. With
+kotlin-lsp 271.2085.0, the same new server start sent it after 8 s. The definition times of the two
+versions are the same.
+
+A new linked worktree of nowinandroid, and the definition of a project function (`NiaButton`):
 
 | Run | `initialize` | First correct definition | `intellij/ready-for-test` |
 | --- | --- | --- | --- |
-| Main worktree, warm cache | 1.2 s | 4.7 s | 14.4 s |
-| New worktree, no copy | 12.3 s | 51.7 s (empty `[]` before) | 66.7 s |
-| New worktree, copy of the main caches | 3.0 s | 6.8 s | 13.7 s |
+| Main worktree, warm cache | 2.8 s | 4.6 s | 32.5 s |
+| New worktree, no copy | 6.0 s | 6.6 s | 48.6 s |
+| New worktree, copy of the main caches | 3.2 s | 3.8 s | 41.1 s |
