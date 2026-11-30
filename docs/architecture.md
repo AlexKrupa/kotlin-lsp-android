@@ -28,6 +28,7 @@ flowchart LR
 | Gradle run | Runs the init script `gradle/lsp-library-sources.gradle`: before the first server start, after `variant set`, and in each server import. It writes the library sources, the variants, and the `R` jars. |
 | Watch process | Stops the server after the `idle-stop` time with no client, 1 hour by default. Writes the init script again after kotlin-lsp deletes it. Removes the caches of roots that no longer exist. |
 | Neovim plugin | Restarts the client after `variant set`, moves library locations to sources, and does the name lookup in `.gradle.kts` files. |
+| Claude Code plugin | Starts the proxy for `.kt` and `.kts` files. |
 
 ## Cache folder
 

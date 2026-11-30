@@ -1,0 +1,11 @@
+{
+  "name": "kotlin-lsp-android",
+  "owner": { "name": "Alex Krupa" },
+  "plugins": [
+    {
+      "name": "kotlin-lsp-android",
+      "description": "Starts kotlin-lsp-android for Kotlin files",
+      "source": "./claude-code"
+    }
+  ]
+}

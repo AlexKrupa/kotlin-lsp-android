@@ -5,15 +5,16 @@ Android library, the Android SDK, or the Gradle API opens the source file, not a
 to definition, hover, and references also work in `.gradle.kts` files. You can select the
 Android build variant.
 
-The repo has two parts:
+The repo has three parts:
 
 - A Go binary. It sits between an LSP client and one shared `kotlin-lsp` server for each Gradle
   root.
 - A small Neovim plugin. It opens `jar:` buffers, looks up names in `.gradle.kts` files, and adds
   the command `:AndroidVariant`.
+- A Claude Code plugin. It starts the binary for Kotlin files.
 
-The binary is installed on PATH as `kotlin-lsp`. Neovim, Claude Code, and other LSP clients start
-it with no change.
+The binary is installed on PATH as `kotlin-lsp`. Neovim and other LSP clients start it with no
+change.
 
 The repo only works around kotlin-lsp. It does not fix or patch it.
 
@@ -31,14 +32,16 @@ The repo only works around kotlin-lsp. It does not fix or patch it.
 
 ## Install
 
-1. Build the binary as `kotlin-lsp`, in a folder that is on PATH before `/opt/homebrew/bin`:
+Build the binary as `kotlin-lsp`, in a folder that is on PATH before `/opt/homebrew/bin`:
 
-   ```sh
-   go build -o ~/.local/wrappers/kotlin-lsp ./cmd/kotlin-lsp-android
-   ```
+```sh
+go build -o ~/.local/wrappers/kotlin-lsp ./cmd/kotlin-lsp-android
+```
 
-2. Add the plugin with lazy.nvim. Set `executable` to the binary of step 1. Without it, the plugin
-   takes `kotlin-lsp` from the PATH of Neovim, which can be the Homebrew server.
+### Neovim
+
+1. Add the plugin with lazy.nvim. Set `executable` to the binary. Without it, the plugin takes
+   `kotlin-lsp` from the PATH of Neovim, which can be the Homebrew server.
 
    ```lua
    {
@@ -49,7 +52,7 @@ The repo only works around kotlin-lsp. It does not fix or patch it.
    }
    ```
 
-3. Use the plugin in the `kotlin_lsp` client configuration:
+2. Use the plugin in the `kotlin_lsp` client configuration:
 
    ```lua
    vim.lsp.config('kotlin_lsp', {
@@ -57,6 +60,49 @@ The repo only works around kotlin-lsp. It does not fix or patch it.
      root_dir = require('kotlin_lsp_android').root_dir,
    })
    ```
+
+### Claude Code
+
+The plugin starts `kotlin-lsp` for `.kt` and `.kts` files, with the same entry as the official
+`kotlin-lsp` plugin.
+
+1. Add the marketplace and install the plugin:
+
+   ```sh
+   claude plugin marketplace add ~/src/kotlin-lsp-android/integrations
+   claude plugin install kotlin-lsp-android@kotlin-lsp-android
+   ```
+
+2. Keep `kotlin-lsp@claude-plugins-official` disabled. With both plugins, Claude Code has two
+   servers for Kotlin files.
+
+Claude Code runs a copy of the plugin. After a change of the plugin, run
+`claude plugin update kotlin-lsp-android@kotlin-lsp-android`.
+
+### Agent instructions
+
+Without a rule, agents often use grep for Kotlin symbols. Add this rule to the instructions of
+each Gradle project, for example `CLAUDE.local.md` or `AGENTS.md`. The rule works best there. In
+the global instructions, agents follow it less often.
+
+```md
+## Kotlin navigation
+
+For Kotlin symbols, use the `LSP` tool, not grep, rg, or find.
+
+- Load it first: `ToolSearch` with `select:LSP`.
+- You know only a name: `workspaceSymbol` with `query: "<Name>"`. Pass any `.kt` file as
+  `filePath`, and `line: 1`, `character: 1`. The result also has prefix matches: pick the exact
+  name.
+- At the position of the declaration: `findReferences` for uses, `goToImplementation` for
+  implementations, `incomingCalls` and `outgoingCalls` for callers and callees, `hover` for the
+  type and the signature.
+- `documentSymbol` gives the members of a file with their types. Use it before you read a whole
+  file.
+- `findReferences` gives only locations. Read the file around a line to see the call.
+- Use grep only for plain text: strings, comments, XML, and `.gradle.kts` files. The server does
+  not analyze `.gradle.kts` files.
+```
 
 ## Usage
 
@@ -164,6 +210,7 @@ script model, which the plugin writes with `kotlin-lsp script-model` after each 
 | `internal/variant/`, `internal/warmup/`, `internal/scriptmodel/`, `internal/download/`, `internal/properties/` | One subcommand or one file each |
 | `gradle/` | Init script and Tooling API client, embedded in the binary |
 | `lua/kotlin_lsp_android/` | Neovim plugin |
+| `integrations/` | Claude Code marketplace and plugin |
 
 [docs/architecture.md](docs/architecture.md) has the processes, the cache folder, and measurements.
 
