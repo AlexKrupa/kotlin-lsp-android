@@ -105,31 +105,30 @@ func TestRewriteInitializeKeepsUnknownFields(t *testing.T) {
 	}
 }
 
-func TestRewriteInitializeAddsRootPath(t *testing.T) {
-	body := []byte(`{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"rootUri":"file:///root"}}`)
+func TestRewriteInitializeSetsTheRootOfTheProxy(t *testing.T) {
+	for _, params := range []string{
+		`{}`,
+		`{"rootPath":"/client","rootUri":"file:///root/","workspaceFolders":[{"uri":"file:///root/","name":"root"}]}`,
+		`{"rootUri":"file:///root","workspaceFolders":null}`,
+	} {
+		body := []byte(`{"jsonrpc":"2.0","id":1,"method":"initialize","params":` + params + `}`)
 
-	rewritten, err := RewriteInitialize(body, "/root", twoProjects)
+		rewritten, err := RewriteInitialize(body, "/root", twoProjects)
 
-	if err != nil {
-		t.Fatalf("RewriteInitialize returned error: %v", err)
-	}
-	params := objectOf(t, objectOf(t, rewritten)["params"])
-	if string(params["rootPath"]) != `"/root"` {
-		t.Fatalf("rootPath = %s, want \"/root\"", params["rootPath"])
-	}
-}
-
-func TestRewriteInitializeKeepsClientRootPath(t *testing.T) {
-	body := []byte(`{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"rootPath":"/client"}}`)
-
-	rewritten, err := RewriteInitialize(body, "/root", twoProjects)
-
-	if err != nil {
-		t.Fatalf("RewriteInitialize returned error: %v", err)
-	}
-	params := objectOf(t, objectOf(t, rewritten)["params"])
-	if string(params["rootPath"]) != `"/client"` {
-		t.Fatalf("rootPath = %s, want \"/client\"", params["rootPath"])
+		if err != nil {
+			t.Fatalf("RewriteInitialize(%s) returned error: %v", params, err)
+		}
+		got := objectOf(t, objectOf(t, rewritten)["params"])
+		want := map[string]string{
+			"rootPath":         `"/root"`,
+			"rootUri":          `"file:///root"`,
+			"workspaceFolders": `[{"name":"root","uri":"file:///root"}]`,
+		}
+		for name, value := range want {
+			if string(got[name]) != value {
+				t.Fatalf("RewriteInitialize(%s): %s = %s, want %s", params, name, got[name], value)
+			}
+		}
 	}
 }
 

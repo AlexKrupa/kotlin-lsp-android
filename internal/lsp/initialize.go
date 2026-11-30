@@ -15,8 +15,9 @@ type Project struct {
 	Path string `json:"path"`
 }
 
-// RewriteInitialize adds the projects and a missing rootPath to an initialize request, because
-// kotlin-lsp picks the index folder from rootPath.
+// RewriteInitialize adds the projects to an initialize request and sets its root fields to root.
+// kotlin-lsp picks the index folder from the exact text of rootPath, rootUri, and the
+// workspaceFolders URIs. With the same text, all clients of a root share one index.
 func RewriteInitialize(body []byte, root string, projects []Project) ([]byte, error) {
 	var message map[string]json.RawMessage
 	if err := json.Unmarshal(body, &message); err != nil {
@@ -31,9 +32,14 @@ func RewriteInitialize(body []byte, root string, projects []Project) ([]byte, er
 	if err != nil {
 		return nil, err
 	}
-	if _, found := params["rootPath"]; !found {
-		if params["rootPath"], err = json.Marshal(root); err != nil {
-			return nil, fmt.Errorf("encode rootPath %s: %w", root, err)
+	uri := (&url.URL{Scheme: "file", Path: root}).String()
+	for name, value := range map[string]any{
+		"rootPath":         root,
+		"rootUri":          uri,
+		"workspaceFolders": []map[string]string{{"uri": uri, "name": filepath.Base(root)}},
+	} {
+		if params[name], err = json.Marshal(value); err != nil {
+			return nil, fmt.Errorf("encode %s for %s: %w", name, root, err)
 		}
 	}
 	options, err := decodeObject(params["initializationOptions"], "initializationOptions")
@@ -67,16 +73,13 @@ func RewriteInitialize(body []byte, root string, projects []Project) ([]byte, er
 }
 
 func InitializeRequest(id int, root string, projects []Project) ([]byte, error) {
-	uri := (&url.URL{Scheme: "file", Path: root}).String()
 	body, err := json.Marshal(map[string]any{
 		"jsonrpc": "2.0",
 		"id":      id,
 		"method":  "initialize",
 		"params": map[string]any{
-			"processId":        os.Getpid(),
-			"rootUri":          uri,
-			"workspaceFolders": []map[string]string{{"uri": uri, "name": filepath.Base(root)}},
-			"capabilities":     map[string]any{"window": map[string]any{"workDoneProgress": true}},
+			"processId":    os.Getpid(),
+			"capabilities": map[string]any{"window": map[string]any{"workDoneProgress": true}},
 		},
 	})
 	if err != nil {

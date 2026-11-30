@@ -22,7 +22,7 @@ flowchart LR
 
 | Process | Work |
 | --- | --- |
-| Proxy | Finds the root and copies the LSP messages. It adds the projects and `rootPath` to `initialize`: without `rootPath`, kotlin-lsp uses a different index folder. At the `initialize` response, it reads `server.log` for a file watcher failure. After a failure, it stops the server and sends the error to the client. If no server runs, it starts one. After a failed import, it starts the next import. |
+| Proxy | Finds the root and copies the LSP messages. It adds the projects to `initialize` and sets `rootPath`, `rootUri`, and `workspaceFolders` to the root, so that all clients of the root share one index folder. At the `initialize` response, it reads `server.log` for a file watcher failure. After a failure, it stops the server and sends the error to the client. If no server runs, it starts one. After a failed import, it starts the next import. |
 | kotlin-lsp server | Analyzes the Kotlin code. It reads the library sources from `workspace.json`. |
 | Seed | At the first start of a new linked worktree, copies the cache folder of the main worktree and replaces its paths. Then it starts the server once to learn the index folder of the new root, stops it, and fills the folder with an APFS clone of the main index. If the server then exits before it listens, the proxy deletes the clone and starts the server again. |
 | Gradle run | Runs the init script `gradle/lsp-library-sources.gradle`: before the first server start, after `variant set`, and in each server import. It writes the library sources, the variants, and the `R` jars. |
@@ -51,8 +51,9 @@ the folder `<cache root>/<key>/`. The key is the first 12 hex characters of `sha
 kotlin-lsp keeps its index outside the cache root, in
 `~/Library/Caches/JetBrains/IntelliJServer/workspaces/<index key>/index/kotlin-server/rocks/`. It
 is a RocksDB database with the index and the workspace model. The index key has no known formula.
-It depends on the `rootPath` of `initialize`, and the proxy adds `rootPath` for each client. The
-server logs the folder at each `initialize`:
+It depends on the exact text of `rootPath`, `rootUri`, and the `workspaceFolders` URIs of
+`initialize`. A different text, for example a `/` at the end of `rootUri`, gives a new index
+folder, which kotlin-lsp builds from the start. The server logs the folder at each `initialize`:
 
 ```
 INFO - #c.i.l.s.w.LsWorkspaceKt - Index directory: <index folder>/index/kotlin-server
