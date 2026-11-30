@@ -120,7 +120,7 @@ an unknown key or an invalid value, the client does not start and shows the erro
 
 ### Gradle scripts
 
-kotlin-lsp does not analyze `.gradle.kts` files (kotlin-lsp issue #55). In these files, the plugin
+kotlin-lsp does not analyze `.gradle.kts` files ([LSP-2174](https://youtrack.jetbrains.com/issue/LSP-2174)). In these files, the plugin
 answers go to definition, hover, and references with a name lookup. The lookup uses the Gradle
 script model, which the plugin writes with `kotlin-lsp script-model` after each import.
 
