@@ -29,6 +29,9 @@ const (
 	stopTimeout   = 30 * time.Second
 )
 
+// The log category of the Gradle import of kotlin-lsp 271.
+const importLogCategory = "com.intellij.ls.server.importing.ImportExecutionKt"
+
 // The text of kotlin-lsp 271. A server with this failure answers initialize, but no later request.
 const watcherFailure = "FileWatcherException"
 
@@ -194,7 +197,10 @@ func start(root, cacheDir string, env []string) (net.Conn, error) {
 		"--socket", "127.0.0.1:0",
 		"--multi-client",
 		"--system-path", cacheDir,
-		"--port-file", portPath)
+		"--port-file", portPath,
+		// The INFO lines of the import progress grow the log by hundreds of MB per hour. The lines that
+		// the proxy reads have other categories.
+		"--log-category", importLogCategory+":WARNING")
 	command.Dir = root
 	// The prepare of Ensure can write the variant file after the caller made env.
 	command.Env = withVariant(env, cacheDir)

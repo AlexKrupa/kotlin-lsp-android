@@ -28,6 +28,7 @@ func main() {
 	portFile := flag.String("port-file", "", "file for the bound port")
 	systemPath := flag.String("system-path", "", "folder for the test records")
 	flag.Bool("multi-client", false, "ignored")
+	flag.String("log-category", "", "ignored")
 	flag.Parse()
 
 	starts, err := os.OpenFile(filepath.Join(*systemPath, "starts"), os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o644)
