@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"syscall"
 
+	"github.com/AlexKrupa/kotlin-lsp-android/internal/lockfile"
 	"github.com/AlexKrupa/kotlin-lsp-android/internal/root"
 )
 
@@ -46,7 +47,7 @@ func removeIfStale(cacheDir string) {
 	if _, err := os.Stat(filepath.Dir(rootPath)); err != nil || filepath.Dir(rootPath) == "/Volumes" {
 		return
 	}
-	lock, err := lockFile(filepath.Join(cacheDir, "lock"), syscall.LOCK_EX|syscall.LOCK_NB)
+	lock, err := lockfile.Lock(filepath.Join(cacheDir, "lock"), syscall.LOCK_EX|syscall.LOCK_NB)
 	if errors.Is(err, syscall.EWOULDBLOCK) {
 		return
 	}

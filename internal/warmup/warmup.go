@@ -12,6 +12,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/AlexKrupa/kotlin-lsp-android/internal/lockfile"
 	"github.com/AlexKrupa/kotlin-lsp-android/internal/lsp"
 	"github.com/AlexKrupa/kotlin-lsp-android/internal/root"
 )
@@ -36,16 +37,7 @@ func Lock() (*os.File, error) {
 	if err := os.MkdirAll(cacheRoot, 0o755); err != nil {
 		return nil, fmt.Errorf("create cache folder %s: %w", cacheRoot, err)
 	}
-	lockPath := filepath.Join(cacheRoot, "warmup.lock")
-	lock, err := os.OpenFile(lockPath, os.O_CREATE|os.O_RDWR, 0o644)
-	if err != nil {
-		return nil, fmt.Errorf("open lock %s: %w", lockPath, err)
-	}
-	if err := syscall.Flock(int(lock.Fd()), syscall.LOCK_EX); err != nil {
-		lock.Close()
-		return nil, fmt.Errorf("lock %s: %w", lockPath, err)
-	}
-	return lock, nil
+	return lockfile.Lock(filepath.Join(cacheRoot, "warmup.lock"), syscall.LOCK_EX)
 }
 
 // Run calls check at the initialize response, before the initialized notification.

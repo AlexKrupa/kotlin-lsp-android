@@ -16,6 +16,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/AlexKrupa/kotlin-lsp-android/internal/lockfile"
 	"github.com/AlexKrupa/kotlin-lsp-android/internal/root"
 )
 
@@ -91,15 +92,11 @@ func Run(cacheDir string) error {
 	if err := os.MkdirAll(cacheRoot, 0o755); err != nil {
 		return fmt.Errorf("create cache folder %s: %w", cacheRoot, err)
 	}
-	lockPath := filepath.Join(cacheRoot, "download.lock")
-	lock, err := os.OpenFile(lockPath, os.O_CREATE|os.O_RDWR, 0o644)
+	lock, err := lockfile.Lock(filepath.Join(cacheRoot, "download.lock"), syscall.LOCK_EX)
 	if err != nil {
-		return fmt.Errorf("open lock %s: %w", lockPath, err)
+		return err
 	}
 	defer lock.Close()
-	if err := syscall.Flock(int(lock.Fd()), syscall.LOCK_EX); err != nil {
-		return fmt.Errorf("lock %s: %w", lockPath, err)
-	}
 
 	missingPath := filepath.Join(cacheDir, missingFileName)
 	data, err := os.ReadFile(missingPath)

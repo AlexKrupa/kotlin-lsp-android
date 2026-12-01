@@ -13,6 +13,7 @@ import (
 	"time"
 
 	initscript "github.com/AlexKrupa/kotlin-lsp-android/gradle"
+	"github.com/AlexKrupa/kotlin-lsp-android/internal/lockfile"
 	"github.com/AlexKrupa/kotlin-lsp-android/internal/properties"
 )
 
@@ -37,7 +38,7 @@ func Run(root, cacheDir string) error {
 	// Read before the run, so that an import during the run starts the next run.
 	importTime := modifiedTime(filepath.Join(cacheDir, "last-import"))
 	modifiedBefore := modifiedTime(modelPath)
-	lock, err := lockFile(filepath.Join(cacheDir, "script-model.lock"))
+	lock, err := lockfile.Lock(filepath.Join(cacheDir, "script-model.lock"), syscall.LOCK_EX)
 	if err != nil {
 		return err
 	}
@@ -105,19 +106,6 @@ func findJava(root string) (string, error) {
 		return "", fmt.Errorf("find java on PATH: %w", err)
 	}
 	return javaPath, nil
-}
-
-// lockFile waits until it holds the lock. The caller closes the file to release the lock.
-func lockFile(path string) (*os.File, error) {
-	lock, err := os.OpenFile(path, os.O_CREATE|os.O_RDWR, 0o644)
-	if err != nil {
-		return nil, fmt.Errorf("open lock %s: %w", path, err)
-	}
-	if err := syscall.Flock(int(lock.Fd()), syscall.LOCK_EX); err != nil {
-		lock.Close()
-		return nil, fmt.Errorf("lock %s: %w", path, err)
-	}
-	return lock, nil
 }
 
 // modifiedTime is the zero time for a missing file.

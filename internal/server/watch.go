@@ -12,6 +12,8 @@ import (
 	"time"
 
 	initscript "github.com/AlexKrupa/kotlin-lsp-android/gradle"
+
+	"github.com/AlexKrupa/kotlin-lsp-android/internal/lockfile"
 )
 
 // These are variables so that tests can make them shorter.
@@ -48,7 +50,7 @@ func StartWatch(cacheDir string, idleStop time.Duration) error {
 // again when it is missing. At its start, it removes the caches of roots that no longer exist. If
 // another Watch runs for cacheDir, it returns at once.
 func Watch(cacheDir string, idleStop time.Duration) error {
-	watchLock, err := lockFile(filepath.Join(cacheDir, "watch.lock"), syscall.LOCK_EX|syscall.LOCK_NB)
+	watchLock, err := lockfile.Lock(filepath.Join(cacheDir, "watch.lock"), syscall.LOCK_EX|syscall.LOCK_NB)
 	if errors.Is(err, syscall.EWOULDBLOCK) {
 		return nil
 	}

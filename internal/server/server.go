@@ -18,6 +18,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/AlexKrupa/kotlin-lsp-android/internal/lockfile"
 	"github.com/AlexKrupa/kotlin-lsp-android/internal/lsp"
 	"github.com/AlexKrupa/kotlin-lsp-android/internal/properties"
 	"github.com/AlexKrupa/kotlin-lsp-android/internal/root"
@@ -156,23 +157,11 @@ func (conn *clientConn) Close() error {
 }
 
 func lockClients(cacheDir string, how int) (*os.File, error) {
-	return lockFile(filepath.Join(cacheDir, "clients"), how)
-}
-
-func lockFile(path string, how int) (*os.File, error) {
-	file, err := os.OpenFile(path, os.O_CREATE|os.O_RDWR, 0o644)
-	if err != nil {
-		return nil, fmt.Errorf("open lock %s: %w", path, err)
-	}
-	if err := syscall.Flock(int(file.Fd()), how); err != nil {
-		file.Close()
-		return nil, fmt.Errorf("lock %s: %w", path, err)
-	}
-	return file, nil
+	return lockfile.Lock(filepath.Join(cacheDir, "clients"), how)
 }
 
 func lockStart(cacheDir string) (*os.File, error) {
-	return lockFile(filepath.Join(cacheDir, "lock"), syscall.LOCK_EX)
+	return lockfile.Lock(filepath.Join(cacheDir, "lock"), syscall.LOCK_EX)
 }
 
 func start(root, cacheDir string, env []string) (net.Conn, error) {
