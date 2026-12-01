@@ -7,9 +7,13 @@ import (
 	"encoding/json"
 	"fmt"
 	"net"
+	"os"
+	"path/filepath"
+	"syscall"
 	"time"
 
 	"github.com/AlexKrupa/kotlin-lsp-android/internal/lsp"
+	"github.com/AlexKrupa/kotlin-lsp-android/internal/root"
 )
 
 // kotlin-lsp sends this notification when the import and the indexing end.
@@ -23,6 +27,25 @@ type serverMessage struct {
 	Params struct {
 		Items []json.RawMessage `json:"items"`
 	} `json:"params"`
+}
+
+// Lock waits until no warm-up of another root runs. Parallel imports of several roots take longer in
+// total than one import after the other. The caller closes the file to release the lock.
+func Lock() (*os.File, error) {
+	cacheRoot := root.CacheRoot()
+	if err := os.MkdirAll(cacheRoot, 0o755); err != nil {
+		return nil, fmt.Errorf("create cache folder %s: %w", cacheRoot, err)
+	}
+	lockPath := filepath.Join(cacheRoot, "warmup.lock")
+	lock, err := os.OpenFile(lockPath, os.O_CREATE|os.O_RDWR, 0o644)
+	if err != nil {
+		return nil, fmt.Errorf("open lock %s: %w", lockPath, err)
+	}
+	if err := syscall.Flock(int(lock.Fd()), syscall.LOCK_EX); err != nil {
+		lock.Close()
+		return nil, fmt.Errorf("lock %s: %w", lockPath, err)
+	}
+	return lock, nil
 }
 
 // Run calls check at the initialize response, before the initialized notification.

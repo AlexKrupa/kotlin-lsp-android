@@ -144,12 +144,13 @@ __kotlin_lsp_warmup
 ```
 
 The command does nothing for a root with a running server, or for a new clone, which has no cache
-folder. A new linked worktree whose main worktree has a cache gets a copy of the main caches at its
-first start: the cache folder and the kotlin-lsp index. Then its first server start needs no
-Gradle run for library sources and no new index, and the warm-up also works for it. kotlin-lsp
-still runs its own full import about 20 s after each server start, also when it loads the
-workspace model from its cache. During this import, LSP calls still get answers, in about 5 s
-(median).
+folder. Warm-ups of different roots run one at a time, because parallel imports take longer in
+total. A warm-up waits until the warm-up of another root ends. A new linked worktree whose main
+worktree has a cache gets a copy of the main caches at its first start: the cache folder and the
+kotlin-lsp index. Then its first server start needs no Gradle run for library sources and no new
+index, and the warm-up also works for it. kotlin-lsp still runs its own full import about 20 s
+after each server start, also when it loads the workspace model from its cache. During this
+import, LSP calls still get answers, in about 5 s (median).
 
 At each server start, the watch process removes the cache folder and the kotlin-lsp index of a
 root that no longer exists. A cache folder from an older version has no `root` file and stays. If its server does not

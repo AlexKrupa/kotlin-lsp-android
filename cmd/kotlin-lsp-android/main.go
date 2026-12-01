@@ -114,6 +114,15 @@ func runWarmup() error {
 			return nil
 		}
 	}
+	lock, err := warmup.Lock()
+	if err != nil {
+		return err
+	}
+	defer lock.Close()
+	// A client can start the server during the wait for the lock.
+	if server.Runs(cacheDir) {
+		return nil
+	}
 	conn, projects, err := startServer(rootPath)
 	if err != nil {
 		return err

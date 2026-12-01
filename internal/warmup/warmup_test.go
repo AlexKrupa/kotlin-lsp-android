@@ -137,3 +137,35 @@ func TestRunFailsAfterFailedCheck(t *testing.T) {
 		t.Fatalf("Run sent %s after the failed check, want no message", body)
 	}
 }
+
+func TestLockWaitsForTheLockOfAnotherWarmUp(t *testing.T) {
+	t.Setenv("KOTLIN_LSP_CACHE", t.TempDir())
+	first, err := Lock()
+	if err != nil {
+		t.Fatalf("first Lock: %v", err)
+	}
+	done := make(chan error, 1)
+	go func() {
+		second, err := Lock()
+		if err == nil {
+			second.Close()
+		}
+		done <- err
+	}()
+
+	select {
+	case err := <-done:
+		t.Fatalf("second Lock returned %v while the first lock was held, want a wait", err)
+	case <-time.After(200 * time.Millisecond):
+	}
+	first.Close()
+
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatalf("second Lock: %v", err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("second Lock still waits after the release of the first lock")
+	}
+}
