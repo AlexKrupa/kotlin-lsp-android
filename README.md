@@ -85,15 +85,23 @@ Without a rule, agents often use grep for Kotlin symbols. Add this rule to the i
 each Gradle project, for example `CLAUDE.local.md` or `AGENTS.md`. The rule works best there. In
 the global instructions, agents follow it less often.
 
+Replace `<File.kt>` with the path of a real `.kt` file of the project. Agents must be able to
+read it. Without a fixed path, agents pick a file that they cannot read, or they make up a path,
+and the call fails.
+
 ```md
 ## Kotlin navigation
 
-For Kotlin symbols, use the `LSP` tool, not grep, rg, or find.
+Use the `LSP` tool for Kotlin names that grep can mix up: common or overloaded names, `invoke`
+operators, extension functions, and names that other classes also declare. For a unique name,
+grep is fine.
 
 - Load it first: `ToolSearch` with `select:LSP`.
-- You know only a name: `workspaceSymbol` with `query: "<Name>"`. Pass any `.kt` file as
+- You know only a name: `workspaceSymbol` with `query: "<Name>"`. Pass `<File.kt>` as
   `filePath`, and `line: 1`, `character: 1`. The result also has prefix matches: pick the exact
   name.
+- `character` must point at the first letter of the name. Get `line` and `character` from
+  `rg -n --column '<name>' <file>`.
 - At the position of the declaration: `findReferences` for uses, `goToImplementation` for
   implementations, `incomingCalls` and `outgoingCalls` for callers and callees, `hover` for the
   type and the signature.
@@ -137,8 +145,11 @@ __kotlin_lsp_warmup
 
 The command does nothing for a root with a running server, or for a new clone, which has no cache
 folder. A new linked worktree whose main worktree has a cache gets a copy of the main caches at its
-first start: the cache folder and the kotlin-lsp index. Then its first server start needs no Gradle
-run and no new index, and the warm-up also works for it.
+first start: the cache folder and the kotlin-lsp index. Then its first server start needs no
+Gradle run for library sources and no new index, and the warm-up also works for it. kotlin-lsp
+still runs its own full import about 20 s after each server start, also when it loads the
+workspace model from its cache. During this import, LSP calls still get answers, in about 5 s
+(median).
 
 At each server start, the watch process removes the cache folder and the kotlin-lsp index of a
 root that no longer exists. A cache folder from an older version has no `root` file and stays. If its server does not
