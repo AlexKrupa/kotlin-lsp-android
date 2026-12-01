@@ -187,8 +187,7 @@ func start(root, cacheDir string, env []string) (net.Conn, error) {
 		"--multi-client",
 		"--system-path", cacheDir,
 		"--port-file", portPath,
-		// The INFO lines of the import progress grow the log by hundreds of MB per hour. The lines that
-		// the proxy reads have other categories.
+		// The INFO lines of the import add hundreds of MB per hour, and the proxy reads none of them.
 		"--log-category", importLogCategory+":WARNING")
 	command.Dir = root
 	// The prepare of Ensure can write the variant file after the caller made env.
