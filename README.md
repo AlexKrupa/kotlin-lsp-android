@@ -212,6 +212,11 @@ task of the selected variant. The server then knows the opt-ins of `optIn` and o
 - A new worktree gets the `R` jars and the variant of the main worktree. A branch with new
   resources has an old `R` class until the next `kotlin-lsp variant set` or a delete of the cache
   folder of the root.
+- After a change of the time of a build script, kotlin-lsp starts a full import, also with the
+  same content. Examples are `sed -i` on all files or a `git checkout`. After an automatic import,
+  the next burst of file writes, for example a mass edit, can start one more import. The binary
+  cannot change this. [docs/architecture.md](docs/architecture.md#automatic-imports) has the
+  details.
 - macOS allows 1024 file event (FSEvents) clients for the whole system. If all are in use, the
   server cannot watch files and answers no request. Then the client shows the error
   `the server cannot watch files`, and the binary stops the server. A common cause is many

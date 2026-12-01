@@ -60,6 +60,44 @@ folder, which kotlin-lsp builds from the start. The server logs the folder at ea
 INFO - #c.i.l.s.w.LsWorkspaceKt - Index directory: <index folder>/index/kotlin-server
 ```
 
+## Automatic imports
+
+kotlin-lsp has two import targets for each root: the Gradle root and the `json` project in
+`library-sources`. It watches the build scripts of each target and imports a target again after a
+change. The binary cannot change this behavior. The facts below are for kotlin-lsp 271.3588.0.
+
+| Target | Build scripts |
+| --- | --- |
+| Gradle | `settings.gradle(.kts)`, `gradle.properties`, `gradlew`, `gradle/wrapper/gradle-wrapper.properties`, `gradle/*.versions.toml`, and the `build.gradle(.kts)` and `gradle.properties` of each project |
+| `json` | `workspace.json` only |
+
+- The server compares the modification time and the size of a build script, not its content. A
+  `touch` of `app/build.gradle.kts` starts a full Gradle import.
+- An event starts the import of its target after 500 ms with no new event. The time is fixed in the
+  server. No `initialize` option or system property changes it or turns off the imports.
+- The other files in `library-sources` never start an import: `gradle-scripts.json`, `fragments/`,
+  `java-sources/`, `gradle-home.txt`, and temporary files.
+- For a change of `workspace.json`, the server gets no event. It finds the change only at a
+  rescan.
+
+A rescan follows an overflow of the native file watcher, for example after a burst of file writes in
+the root. The server logs `The file watcher lost changes under the <type> target`. At a rescan, a
+build script counts as changed in two cases:
+
+- Its time or size is different from the end of the last import of its target.
+- Its time is later than 2 s before the start of that import.
+
+The results:
+
+| Case | Effect at the next rescan |
+| --- | --- |
+| A server import wrote a new `workspace.json`. The `json` target imports in parallel and reads the file before the Gradle target writes it. | An import of the `json` target only, in about 1 s. With the same libraries, the server skips the model update. |
+| An edit of a build script started an automatic import 0.5 s later, so the time of the script is inside the 2 s. | One more full Gradle import. If the rescan comes during an import, one more import follows it. |
+| A `json` and a Gradle request come in the same 500 ms. | One import of both targets. The `json` part adds no time. |
+
+Thus the writes of the binary start only the short `json` imports. The full imports come from the
+build scripts of the Gradle target.
+
 ## Measurements
 
 In [nowinandroid](https://github.com/android/nowinandroid), with kotlin-lsp 271.3588.0. Each time
