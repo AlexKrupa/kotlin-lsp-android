@@ -29,8 +29,8 @@ type serverMessage struct {
 	} `json:"params"`
 }
 
-// Lock waits until no warm-up of another root runs. Parallel imports of several roots take longer in
-// total than one import after the other. The caller closes the file to release the lock.
+// Lock waits until no other warm-up runs, because parallel imports compete for the CPU. Closing the
+// file releases the lock.
 func Lock() (*os.File, error) {
 	cacheRoot := root.CacheRoot()
 	if err := os.MkdirAll(cacheRoot, 0o755); err != nil {
