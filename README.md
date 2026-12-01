@@ -170,6 +170,14 @@ kotlin-lsp does not analyze `.gradle.kts` files ([LSP-2174](https://youtrack.jet
 answers go to definition, hover, and references with a name lookup. The lookup uses the Gradle
 script model, which the plugin writes with `kotlin-lsp script-model` after each import.
 
+### Kotlin compiler options
+
+kotlin-lsp reads the Kotlin compiler options of a module, for example the opt-ins, only from the
+Gradle task `compileKotlin`. An Android module has no task with this name. Thus the init script
+gives each Android module a `compileKotlin` task with the options of the `compile<Variant>Kotlin`
+task of the selected variant. The server then knows the opt-ins of `optIn` and of `-opt-in` in
+`freeCompilerArgs`.
+
 ## Limits
 
 - One variant for the whole build. `kotlin-lsp` reads one variant name. Each module cannot have a

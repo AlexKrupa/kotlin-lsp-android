@@ -65,6 +65,12 @@ class LspVariants {
     }
 }
 
+// Only for the lookup of the kotlin-lsp import. It has no action.
+abstract class LspKotlinCompilerOptionsTask extends DefaultTask {
+    @Internal
+    Object compilerOptions
+}
+
 abstract class LspLibrarySourcesModuleTask extends DefaultTask {
     @Internal
     List<ArtifactCollection> classpaths = []
@@ -538,6 +544,24 @@ void copyLibraryRClassJar(Project project, Provider<String> selectedVariant) {
     project.rootProject.tasks.named('lspRClassJars') { it.dependsOn(copy) }
 }
 
+// The import of kotlin-lsp reads the Kotlin compiler options, for example the opt-ins, only from
+// the task `compileKotlin`. An Android module has a task for each variant, for example
+// `compileDebugKotlin`. The rule makes `compileKotlin` only at a lookup of a missing task.
+void addKotlinCompilerOptions(Project project, Provider<String> selectedVariant) {
+    project.tasks.addRule('kotlin-lsp-android: compileKotlin with the options of the selected variant') { String name ->
+        if (name != 'compileKotlin') {
+            return
+        }
+        def variantTaskName = selectedVariant.map { "compile${it.capitalize()}Kotlin".toString() }.getOrElse('')
+        def variantTask = project.tasks.findByName(variantTaskName)
+        if (variantTask == null) {
+            return
+        }
+        // A lookup after a rule finds only a realized task.
+        project.tasks.register(name, LspKotlinCompilerOptionsTask) { it.compilerOptions = variantTask.compilerOptions }.get()
+    }
+}
+
 String rClassJarDir(Project project) {
     return "r-jars${project.buildTreePath.replace(':', '/')}"
 }
@@ -664,6 +688,7 @@ gradle.allprojects { project ->
                 def selectedVariant = registerAndroidModuleTask(project)
                 project.extensions.extraProperties.set('lspSelectedVariant', selectedVariant)
                 addRClassJarsToClasspath(project)
+                addKotlinCompilerOptions(project, selectedVariant)
                 if (pluginId == 'com.android.application') {
                     addRClassJar(project, selectedVariant)
                 } else {
