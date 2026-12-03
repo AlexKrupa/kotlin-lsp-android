@@ -46,8 +46,8 @@ func StartWatch(cacheDir string, idleStop time.Duration) error {
 	return child.Process.Release()
 }
 
-// Watch stops the server of cacheDir after idleStop with no client, and writes the init script
-// again when it is missing. At its start, it removes the caches of roots that no longer exist. If
+// Watch stops the server of cacheDir after idleStop with no client, or with no client and no root,
+// and writes the init script again when it is missing. At its start, it removes the caches of roots that no longer exist. If
 // another Watch runs for cacheDir, it returns at once.
 func Watch(cacheDir string, idleStop time.Duration) error {
 	watchLock, err := lockfile.Lock(filepath.Join(cacheDir, "watch.lock"), syscall.LOCK_EX|syscall.LOCK_NB)
@@ -74,8 +74,12 @@ func Watch(cacheDir string, idleStop time.Duration) error {
 			}
 		case <-idleCheck.C:
 			stopped, err := stopIfIdle(cacheDir, idleStop, &lastClientTime)
-			if stopped || err != nil {
+			if err != nil {
 				return err
+			}
+			if stopped {
+				removeIfStale(cacheDir)
+				return nil
 			}
 		}
 	}
@@ -102,7 +106,7 @@ func stopIfIdle(cacheDir string, idleStop time.Duration, lastClientTime *time.Ti
 		return false, err
 	}
 	clients.Close()
-	if time.Since(*lastClientTime) < idleStop {
+	if time.Since(*lastClientTime) < idleStop && !cacheRootGone(cacheDir) {
 		return false, nil
 	}
 	if err := Stop(cacheDir); err != nil {

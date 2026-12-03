@@ -7,6 +7,7 @@ import (
 	"time"
 
 	initscript "github.com/AlexKrupa/kotlin-lsp-android/gradle"
+	"github.com/AlexKrupa/kotlin-lsp-android/internal/root"
 )
 
 func shortWatch(t *testing.T) {
@@ -55,6 +56,57 @@ func TestWatchStopsServerWithNoClient(t *testing.T) {
 	if serverRuns(cacheDir) {
 		t.Fatal("server runs after the idle timeout")
 	}
+}
+
+func TestWatchStopsServerAndRemovesCacheOfRemovedRoot(t *testing.T) {
+	shortWatch(t)
+	rootPath := filepath.Join(t.TempDir(), "root")
+	if err := os.Mkdir(rootPath, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	cacheDir := filepath.Join(newCacheDir(t), filepath.Base(root.CacheDir(rootPath)))
+	conn, err := Ensure(rootPath, cacheDir, os.Environ(), func() {})
+	if err != nil {
+		t.Fatalf("Ensure returned error: %v", err)
+	}
+	t.Cleanup(func() { _ = Stop(cacheDir) })
+	conn.Close()
+	done := watch(cacheDir, time.Hour)
+
+	if err := os.Remove(rootPath); err != nil {
+		t.Fatal(err)
+	}
+
+	waitDone(t, done, 5*time.Second)
+	if serverRuns(cacheDir) || exists(cacheDir) {
+		t.Fatalf("server runs: %v, cache folder exists: %v, want neither", serverRuns(cacheDir), exists(cacheDir))
+	}
+}
+
+func TestWatchKeepsServerOfRemovedRootWhileClientIsConnected(t *testing.T) {
+	shortWatch(t)
+	rootPath := filepath.Join(t.TempDir(), "root")
+	if err := os.Mkdir(rootPath, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	cacheDir := newCacheDir(t)
+	conn, err := Ensure(rootPath, cacheDir, os.Environ(), func() {})
+	if err != nil {
+		t.Fatalf("Ensure returned error: %v", err)
+	}
+	t.Cleanup(func() { conn.Close() })
+	done := watch(cacheDir, time.Hour)
+
+	if err := os.Remove(rootPath); err != nil {
+		t.Fatal(err)
+	}
+	time.Sleep(5 * watchInterval)
+
+	if !serverRuns(cacheDir) {
+		t.Fatal("server stopped while a client was connected")
+	}
+	conn.Close()
+	waitDone(t, done, 5*time.Second)
 }
 
 func TestWatchKeepsServerWhileClientIsConnected(t *testing.T) {

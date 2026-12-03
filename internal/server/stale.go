@@ -40,11 +40,7 @@ func removeIfStale(cacheDir string) {
 	if !filepath.IsAbs(rootPath) || filepath.Base(cacheDir) != filepath.Base(root.CacheDir(rootPath)) {
 		return
 	}
-	if _, err := os.Stat(rootPath); !errors.Is(err, fs.ErrNotExist) {
-		return
-	}
-	// A root on an unmounted volume has no parent, or is the mount point.
-	if _, err := os.Stat(filepath.Dir(rootPath)); err != nil || filepath.Dir(rootPath) == "/Volumes" {
+	if !rootGone(rootPath) {
 		return
 	}
 	lock, err := lockfile.Lock(filepath.Join(cacheDir, "lock"), syscall.LOCK_EX|syscall.LOCK_NB)
@@ -74,6 +70,23 @@ func removeIfStale(cacheDir string) {
 		return
 	}
 	fmt.Fprintf(os.Stderr, "kotlin-lsp-android: remove stale cache: removed %s of %s\n", cacheDir, rootPath)
+}
+
+// cacheRootGone reports whether the root of cacheDir no longer exists.
+func cacheRootGone(cacheDir string) bool {
+	content, err := os.ReadFile(filepath.Join(cacheDir, rootFileName))
+	return err == nil && rootGone(string(content))
+}
+
+func rootGone(rootPath string) bool {
+	if _, err := os.Stat(rootPath); !errors.Is(err, fs.ErrNotExist) {
+		return false
+	}
+	// A root on an unmounted volume has no parent, or is the mount point.
+	if _, err := os.Stat(filepath.Dir(rootPath)); err != nil || filepath.Dir(rootPath) == "/Volumes" {
+		return false
+	}
+	return true
 }
 
 // removeRootFileLast keeps the root file until the end, so that the next run removes the rest of an
