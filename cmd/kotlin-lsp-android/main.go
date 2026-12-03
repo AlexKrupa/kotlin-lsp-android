@@ -30,7 +30,7 @@ import (
 const serverClosedExitCode = 3
 
 // The first import after a kotlin-lsp update builds the index again, which takes minutes.
-const warmupTimeout = 30 * time.Minute
+const warmupReadyTimeout = 30 * time.Minute
 
 func main() {
 	err := run()
@@ -127,7 +127,7 @@ func runWarmup() error {
 	if err != nil {
 		return err
 	}
-	return warmup.Run(conn, rootPath, projects, warmupTimeout, func() error { return server.CheckWatcher(cacheDir) })
+	return warmup.Run(conn, rootPath, projects, warmupReadyTimeout, func() error { return server.CheckWatcher(cacheDir) })
 }
 
 func startServer(rootPath string) (net.Conn, []lsp.Project, error) {

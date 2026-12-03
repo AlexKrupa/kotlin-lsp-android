@@ -38,8 +38,8 @@ const watcherFailure = "FileWatcherException"
 
 // The timeouts are variables so that tests can make them shorter.
 var (
-	startTimeout = 300 * time.Second
-	indexTimeout = 30 * time.Second
+	startTimeout       = 300 * time.Second
+	indexFolderTimeout = 30 * time.Second
 )
 
 // kotlin-lsp logs the index folder of a workspace in the format of build 271:
@@ -272,7 +272,7 @@ func IndexDir(root, cacheDir string, env []string, initialize []byte) (indexDir 
 		return "", fmt.Errorf("send initialize for %s: %w", root, err)
 	}
 
-	deadline := time.Now().Add(indexTimeout)
+	deadline := time.Now().Add(indexFolderTimeout)
 	for {
 		indexDir, found := LoggedIndexDir(cacheDir)
 		// The check comes after the read, so that it sees a failure that the server logged before
@@ -284,7 +284,7 @@ func IndexDir(root, cacheDir string, env []string, initialize []byte) (indexDir 
 			return indexDir, nil
 		}
 		if time.Now().After(deadline) {
-			return "", fmt.Errorf("server for %s logs no index folder after %s, see %s", root, indexTimeout, filepath.Join(cacheDir, "server.log"))
+			return "", fmt.Errorf("server for %s logs no index folder after %s, see %s", root, indexFolderTimeout, filepath.Join(cacheDir, "server.log"))
 		}
 		time.Sleep(pollInterval)
 	}

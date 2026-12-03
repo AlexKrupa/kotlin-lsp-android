@@ -367,10 +367,10 @@ func TestCheckWatcherStartsAtZeroAfterOffsetPastEnd(t *testing.T) {
 
 const initializeRequest = `{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}`
 
-func shortIndexTimeout(t *testing.T) {
-	defaultTimeout := indexTimeout
-	indexTimeout = time.Second
-	t.Cleanup(func() { indexTimeout = defaultTimeout })
+func shortIndexFolderTimeout(t *testing.T) {
+	defaultTimeout := indexFolderTimeout
+	indexFolderTimeout = time.Second
+	t.Cleanup(func() { indexFolderTimeout = defaultTimeout })
 }
 
 func TestIndexDirReturnsFolderAndStopsServer(t *testing.T) {
@@ -390,7 +390,7 @@ func TestIndexDirReturnsFolderAndStopsServer(t *testing.T) {
 }
 
 func TestIndexDirFailsWithoutLine(t *testing.T) {
-	shortIndexTimeout(t)
+	shortIndexFolderTimeout(t)
 	cacheDir := newCacheDir(t)
 
 	_, err := IndexDir(os.TempDir(), cacheDir, append(os.Environ(), "FAKE_SERVER_NO_INDEX=1"), []byte(initializeRequest))
