@@ -153,8 +153,10 @@ workspace model from its cache. During this import, LSP calls still get answers,
 (median).
 
 At each server start, the watch process removes the cache folder and the kotlin-lsp index of a
-root that no longer exists. If the root of a running server is deleted, for example with
-`git worktree remove`, the watch process stops the server within a minute after the last client
+root that no longer exists. It also removes each index folder of
+`~/Library/Caches/JetBrains/IntelliJServer/workspaces` that no cache folder uses. Thus, run
+kotlin-lsp only through kotlin-lsp-android. If the root of a running server is deleted, for example
+with `git worktree remove`, the watch process stops the server within a minute after the last client
 exits, and removes its cache folder and index. A cache folder from an older version has no `root` file and stays. If its server does not
 run, you can delete it by hand.
 

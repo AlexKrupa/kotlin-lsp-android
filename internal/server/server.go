@@ -106,6 +106,11 @@ func Ensure(root, cacheDir string, env []string, prepare func()) (net.Conn, erro
 	if err := os.MkdirAll(cacheDir, 0o755); err != nil {
 		return nil, fmt.Errorf("create cache folder %s: %w", cacheDir, err)
 	}
+	starts, err := lockServerStarts(filepath.Dir(cacheDir), syscall.LOCK_SH)
+	if err != nil {
+		return nil, err
+	}
+	defer starts.Close()
 	if err := writeRoot(cacheDir, root); err != nil {
 		return nil, err
 	}
@@ -158,6 +163,13 @@ func (conn *clientConn) Close() error {
 
 func lockClients(cacheDir string, how int) (*os.File, error) {
 	return lockfile.Lock(filepath.Join(cacheDir, "clients"), how)
+}
+
+// lockServerStarts locks the server starts of all roots. Each start holds the lock shared until the
+// server listens. The removal of unused indexes holds it exclusive, because a starting server can
+// open an index folder that no cache folder refers to yet.
+func lockServerStarts(cacheRoot string, how int) (*os.File, error) {
+	return lockfile.Lock(filepath.Join(cacheRoot, "starts.lock"), how)
 }
 
 func lockStart(cacheDir string) (*os.File, error) {

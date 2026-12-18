@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"syscall"
+	"time"
 
 	"github.com/AlexKrupa/kotlin-lsp-android/internal/lockfile"
 	"github.com/AlexKrupa/kotlin-lsp-android/internal/root"
@@ -16,7 +17,8 @@ import (
 const rootFileName = "root"
 
 // removeStale removes the cache folder and the kotlin-lsp index of each root that no longer exists.
-func removeStale(cacheRoot string) {
+// Then it removes each index folder in workspaces that no cache folder uses.
+func removeStale(cacheRoot, workspaces string) {
 	entries, err := os.ReadDir(cacheRoot)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "kotlin-lsp-android: remove stale cache: read %s: %v\n", cacheRoot, err)
@@ -27,6 +29,78 @@ func removeStale(cacheRoot string) {
 			removeIfStale(filepath.Join(cacheRoot, entry.Name()))
 		}
 	}
+	if workspaces == "" {
+		return
+	}
+	// A server that just started logs its index line only after its first initialize.
+	deadline := time.Now().Add(indexFolderTimeout)
+	for removeUnusedIndexes(cacheRoot, workspaces) == busy && time.Now().Before(deadline) {
+		time.Sleep(pollInterval)
+	}
+}
+
+type sweepResult int
+
+const (
+	swept sweepResult = iota
+	busy
+)
+
+// removeUnusedIndexes removes each folder of workspaces that no cache folder refers to. It removes
+// nothing and returns busy if a server can be about to create an index folder.
+func removeUnusedIndexes(cacheRoot, workspaces string) sweepResult {
+	lock, err := lockServerStarts(cacheRoot, syscall.LOCK_EX|syscall.LOCK_NB)
+	if errors.Is(err, syscall.EWOULDBLOCK) {
+		return busy
+	}
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "kotlin-lsp-android: remove unused index: %v\n", err)
+		return swept
+	}
+	defer lock.Close()
+	indexEntries, err := os.ReadDir(workspaces)
+	if errors.Is(err, fs.ErrNotExist) {
+		return swept
+	}
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "kotlin-lsp-android: remove unused index: read %s: %v\n", workspaces, err)
+		return swept
+	}
+	cacheEntries, err := os.ReadDir(cacheRoot)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "kotlin-lsp-android: remove unused index: read %s: %v\n", cacheRoot, err)
+		return swept
+	}
+	used := map[string]bool{}
+	for _, entry := range cacheEntries {
+		if !entry.IsDir() {
+			continue
+		}
+		cacheDir := filepath.Join(cacheRoot, entry.Name())
+		indexDir, found := LoggedIndexDir(cacheDir)
+		// The server logs its index folder only at initialize, which comes after Ensure.
+		if !found && Runs(cacheDir) {
+			return busy
+		}
+		used[indexDir] = true
+	}
+	for _, entry := range indexEntries {
+		indexDir := filepath.Join(workspaces, entry.Name())
+		if !entry.IsDir() || used[indexDir] {
+			continue
+		}
+		if err := os.RemoveAll(indexDir); err != nil {
+			fmt.Fprintf(os.Stderr, "kotlin-lsp-android: remove unused index: %s: %v\n", indexDir, err)
+			continue
+		}
+		fmt.Fprintf(os.Stderr, "kotlin-lsp-android: remove unused index: removed %s\n", indexDir)
+	}
+	return swept
+}
+
+func exists(path string) bool {
+	_, err := os.Stat(path)
+	return err == nil
 }
 
 func removeIfStale(cacheDir string) {

@@ -24,6 +24,21 @@ var (
 	restoreInterval = 200 * time.Millisecond
 )
 
+// workspacesDir is the folder where kotlin-lsp keeps its indexes, or "" for no removal of unused
+// indexes. Tests replace it.
+var workspacesDir = func() string {
+	// The cache folders of the default cache root also refer to the folder, but the sweep sees only
+	// the folders of the override.
+	if os.Getenv("KOTLIN_LSP_CACHE") != "" {
+		return ""
+	}
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return ""
+	}
+	return filepath.Join(home, "Library", "Caches", "JetBrains", "IntelliJServer", "workspaces")
+}
+
 // StartWatch starts Watch in a background process that outlives the client.
 func StartWatch(cacheDir string, idleStop time.Duration) error {
 	executable, err := os.Executable()
@@ -47,8 +62,9 @@ func StartWatch(cacheDir string, idleStop time.Duration) error {
 }
 
 // Watch stops the server of cacheDir after idleStop with no client, or with no client and no root,
-// and writes the init script again when it is missing. At its start, it removes the caches of roots that no longer exist. If
-// another Watch runs for cacheDir, it returns at once.
+// and writes the init script again when it is missing. At its start, it removes the caches of roots
+// that no longer exist and the unused kotlin-lsp indexes. If another Watch runs for cacheDir, it
+// returns at once.
 func Watch(cacheDir string, idleStop time.Duration) error {
 	watchLock, err := lockfile.Lock(filepath.Join(cacheDir, "watch.lock"), syscall.LOCK_EX|syscall.LOCK_NB)
 	if errors.Is(err, syscall.EWOULDBLOCK) {
@@ -59,7 +75,7 @@ func Watch(cacheDir string, idleStop time.Duration) error {
 	}
 	defer watchLock.Close()
 	// In a goroutine, so that the restore of the init script does not wait for large removals.
-	go removeStale(filepath.Dir(cacheDir))
+	go removeStale(filepath.Dir(cacheDir), workspacesDir())
 
 	lastClientTime := time.Now()
 	idleCheck := time.NewTicker(watchInterval)

@@ -48,6 +48,7 @@ the folder `<cache root>/<key>/`. The key is the first 12 hex characters of `sha
 | `<key>/download-started` | Has the time of `missing-sources.json` at the last start of the download. A newer list starts the download again. |
 | `<key>/last-import` | The time of the last import. The script model runs only after a new import. |
 | `download.log` | Log of the background downloads of the Android SDK and Gradle sources |
+| `starts.lock` | Each server start holds it shared, the removal of unused indexes exclusive |
 
 kotlin-lsp keeps its index outside the cache root, in
 `~/Library/Caches/JetBrains/IntelliJServer/workspaces/<index key>/index/kotlin-server/rocks/`. It
@@ -59,6 +60,10 @@ folder, which kotlin-lsp builds from the start. The server logs the folder at ea
 ```
 INFO - #c.i.l.s.w.LsWorkspaceKt - Index directory: <index folder>/index/kotlin-server
 ```
+
+The cleanup of stale caches also removes each folder of `workspaces` that no cache folder logs and
+that no running server uses. While a server starts, or while a running server has not logged its
+index folder yet, it waits up to 30 seconds, then skips this step.
 
 ## Automatic imports
 

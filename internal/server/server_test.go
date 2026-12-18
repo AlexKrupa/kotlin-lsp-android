@@ -33,6 +33,9 @@ func TestMain(m *testing.M) {
 		os.Exit(1)
 	}
 	os.Setenv("KOTLIN_LSP_SERVER", binary)
+	// Watch must not remove the real kotlin-lsp indexes.
+	workspaces := filepath.Join(binDir, "workspaces")
+	workspacesDir = func() string { return workspaces }
 	code := m.Run()
 	os.RemoveAll(binDir)
 	os.Exit(code)
