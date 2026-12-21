@@ -105,12 +105,13 @@ build scripts of the Gradle target.
 
 ## Measurements
 
-In [nowinandroid](https://github.com/android/nowinandroid), with kotlin-lsp 271.3588.0. Each time
-starts at the start of the client.
+In [nowinandroid](https://github.com/android/nowinandroid). The first row is for kotlin-lsp
+271.4960.0, the median of 10 runs. The other rows are for kotlin-lsp 271.3588.0. Each time starts
+at the start of the client.
 
 | Step | Time or size |
 | --- | --- |
-| New server start with warm caches, until `intellij/ready-for-test` | about 32 s |
+| New server start with warm caches, until `intellij/ready-for-test` | about 19 s, 32 s with 271.3588.0 |
 | Memory of a server (RSS) | 2 GB after the start, 4.4 GB after a warm-up and a client |
 | First definition result, with a warm-up | 2.9 s |
 | First definition result, without a warm-up | 4.6 s |
