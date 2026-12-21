@@ -530,9 +530,10 @@ void addRClassJar(Project project, Provider<String> selectedVariant) {
     }
 }
 
-// The import of kotlin-lsp puts no R jar of a library on the classpath. A jar in the build folder
-// fails the import, because Gradle finds the output of a task that no task depends on. Thus the
-// separate run copies the jar to the output folder.
+// The import of kotlin-lsp puts the R jar of a library only on the main variant, not on the tests.
+// The test classpaths get a copy. A jar in the build folder fails the import, because Gradle finds
+// the output of a task that no task depends on. Thus the separate run copies the jar to the output
+// folder.
 void copyLibraryRClassJar(Project project, Provider<String> selectedVariant) {
     def copy = project.tasks.register('lspRClassJar', Sync) { task ->
         task.from({
@@ -566,13 +567,14 @@ String rClassJarDir(Project project) {
     return "r-jars${project.buildTreePath.replace(':', '/')}"
 }
 
-// The same R classes as on the compile classpath of Gradle: the module, its direct project
-// dependencies, then only their `api` dependencies.
+// The import of kotlin-lsp puts the R jars only on the main variant. The test components get the
+// same R classes as the compile classpath of Gradle: the module, its direct project dependencies,
+// then only their `api` dependencies.
 void addRClassJarsToClasspath(Project project) {
     def outputDir = project.providers.environmentVariable('KOTLIN_LSP_ANDROID_OUTPUT')
     def androidComponents = project.extensions.getByName('androidComponents')
     androidComponents.onVariants(androidComponents.selector().all(), { variant ->
-        ([variant] + variant.nestedComponents).each { component ->
+        variant.nestedComponents.each { component ->
             def jars = project.files({
                 rClassProjects(project, component.compileConfiguration)
                     .collect { new File(outputDir.get(), "${rClassJarDir(it)}/R.jar") }
@@ -580,7 +582,7 @@ void addRClassJarsToClasspath(Project project) {
             })
             // A nested component `<variant>UnitTest` has the configuration `test<Variant>CompileOnly`.
             def prefix = component.name.substring(variant.name.length()).uncapitalize()
-            def name = "${prefix == 'unitTest' ? 'test' : prefix}${prefix ? variant.name.capitalize() : variant.name}CompileOnly".toString()
+            def name = "${prefix == 'unitTest' ? 'test' : prefix}${variant.name.capitalize()}CompileOnly".toString()
             project.configurations.named({ it == name } as Spec<String>).configureEach {
                 it.dependencies.add(project.dependencies.create(jars))
             }

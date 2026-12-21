@@ -295,12 +295,12 @@ class LibrarySourcesTest : FixtureBuildTest() {
         val app = files.getValue(":app")
         val lib = files.getValue(":lib")
         val base = files.getValue(":base")
-        assertEquals(setOf(jars.getValue("lib").path, jars.getValue("base").path), app["demoDebugCompileClasspath"])
-        assertEquals(setOf(jars.getValue("lib").path, jars.getValue("base").path), lib["debugCompileClasspath"])
+        assertEquals(emptySet<String>(), app["demoDebugCompileClasspath"].orEmpty())
+        assertEquals(emptySet<String>(), lib["debugCompileClasspath"].orEmpty())
         val withTesting = setOf(jars.getValue("lib").path, jars.getValue("base").path, jars.getValue("testing").path)
         assertEquals(withTesting, lib["debugUnitTestCompileClasspath"])
         assertEquals(withTesting, lib["debugAndroidTestCompileClasspath"])
-        assertEquals(setOf(jars.getValue("base").path, jars.getValue("internal").path), base["debugCompileClasspath"])
+        assertEquals(emptySet<String>(), base["debugCompileClasspath"].orEmpty())
     }
 
     @Test
