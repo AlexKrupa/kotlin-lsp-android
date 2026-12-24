@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
-	"strings"
 )
 
 // messageTypeError is the MessageType.Error of the LSP specification.
@@ -25,27 +24,36 @@ func WriteErrorMessage(w io.Writer, text string) error {
 	return WriteMessage(w, body)
 }
 
-// kotlin-lsp sends this text only to the client whose initialize started the import.
-const importFailurePrefix = "Unable to import a Gradle project: "
+// kotlin-lsp sends this notification only to the client whose initialize started the import.
+const importStateMethod = "intellij/workspaceImportState"
 
-// ImportFailed reports whether body is the error log message of kotlin-lsp about a failed Gradle
-// import.
+// ImportFailed reports whether body is the message of kotlin-lsp about the end of an import whose
+// Gradle part failed.
 func ImportFailed(body []byte) bool {
 	// Most messages are responses, some of them large. The search skips their decode.
-	if !bytes.Contains(body, []byte(importFailurePrefix)) {
+	if !bytes.Contains(body, []byte(importStateMethod)) {
 		return false
 	}
 	var message struct {
 		Method string `json:"method"`
 		Params struct {
-			Type    int    `json:"type"`
-			Message string `json:"message"`
+			Phase   string `json:"phase"`
+			Folders []struct {
+				Tool   string `json:"tool"`
+				Status string `json:"status"`
+			} `json:"folders"`
 		} `json:"params"`
 	}
 	if err := json.Unmarshal(body, &message); err != nil {
 		return false
 	}
-	return message.Method == "window/logMessage" &&
-		message.Params.Type == messageTypeError &&
-		strings.HasPrefix(message.Params.Message, importFailurePrefix)
+	if message.Method != importStateMethod || message.Params.Phase != "FINISHED" {
+		return false
+	}
+	for _, folder := range message.Params.Folders {
+		if folder.Tool == "gradle" && folder.Status == "FAILED" {
+			return true
+		}
+	}
+	return false
 }

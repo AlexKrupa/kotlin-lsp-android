@@ -144,7 +144,7 @@ func TestProxySignalsFailedImportAndCopiesMessage(t *testing.T) {
 	}
 
 	// The fake server sends each client message back.
-	failure := `{"jsonrpc":"2.0","method":"window/logMessage","params":{"type":1,"message":"Unable to import a Gradle project: failed"}}`
+	failure := `{"jsonrpc":"2.0","method":"intellij/workspaceImportState","params":{"phase":"FINISHED","folders":[{"tool":"gradle","status":"FAILED"}]}}`
 	if err := lsp.WriteMessage(toProxy, []byte(failure)); err != nil {
 		t.Fatalf("write failure: %v", err)
 	}

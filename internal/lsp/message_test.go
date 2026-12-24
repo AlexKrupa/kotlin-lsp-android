@@ -35,8 +35,8 @@ func TestWriteErrorMessageWritesShowMessageNotification(t *testing.T) {
 	}
 }
 
-func TestImportFailedFindsGradleImportError(t *testing.T) {
-	failure := `{"jsonrpc":"2.0","method":"window/logMessage","params":{"type":1,"message":"Unable to import a Gradle project: org.gradle.tooling.BuildActionFailureException: The supplied phased action failed"}}`
+func TestImportFailedFindsFailedGradleImport(t *testing.T) {
+	failure := `{"jsonrpc":"2.0","method":"intellij/workspaceImportState","params":{"phase":"FINISHED","folders":[{"folderUri":"file:///cache/library-sources/","tool":"json","status":"SUCCESS"},{"folderUri":"file:///project/","tool":"gradle","status":"FAILED","message":"Gradle sync failed"}]}}`
 
 	if !ImportFailed([]byte(failure)) {
 		t.Fatalf("ImportFailed(%s) = false, want true", failure)
@@ -45,9 +45,10 @@ func TestImportFailedFindsGradleImportError(t *testing.T) {
 
 func TestImportFailedIgnoresOtherMessages(t *testing.T) {
 	for _, body := range []string{
-		`{"jsonrpc":"2.0","method":"window/logMessage","params":{"type":3,"message":"Unable to import a Gradle project: info"}}`,
-		`{"jsonrpc":"2.0","method":"window/logMessage","params":{"type":1,"message":"Log file: /cache/intellij-server.log"}}`,
-		`{"jsonrpc":"2.0","id":4,"result":{"contents":"Unable to import a Gradle project: "}}`,
+		`{"jsonrpc":"2.0","method":"intellij/workspaceImportState","params":{"phase":"FINISHED","folders":[{"tool":"gradle","status":"SUCCESS"}]}}`,
+		`{"jsonrpc":"2.0","method":"intellij/workspaceImportState","params":{"phase":"FINISHED","folders":[{"tool":"gradle","status":"SUCCESS"},{"tool":"json","status":"FAILED"}]}}`,
+		`{"jsonrpc":"2.0","method":"intellij/workspaceImportState","params":{"phase":"STARTED","folders":[{"tool":"gradle","status":"FAILED"}]}}`,
+		`{"jsonrpc":"2.0","id":4,"result":{"contents":"intellij/workspaceImportState FAILED"}}`,
 	} {
 		if ImportFailed([]byte(body)) {
 			t.Errorf("ImportFailed(%s) = true, want false", body)
