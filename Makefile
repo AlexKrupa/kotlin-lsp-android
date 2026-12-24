@@ -1,4 +1,4 @@
-.PHONY: check lint test test-lua test-gradle
+.PHONY: check lint test test-lua test-gradle test-server
 
 check: lint test test-lua
 
@@ -14,3 +14,7 @@ test-lua:
 # Needs ANDROID_HOME.
 test-gradle:
 	cd gradle-test && ./gradlew test
+
+# Needs ANDROID_HOME, and an installed kotlin-lsp or KOTLIN_LSP_SERVER.
+test-server:
+	KOTLIN_LSP_TEST_REAL_SERVER=1 go test -count=1 -timeout 30m -v ./internal/realserver
