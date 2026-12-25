@@ -1,6 +1,6 @@
 // Command kotlin-lsp-android connects an LSP client to one shared kotlin-lsp server per Gradle
-// root. It ignores arguments such as --stdio, except the subcommands variant, download, and
-// script-model.
+// root. It ignores arguments such as --stdio, except the subcommands variant, restart, warmup,
+// download, watch, and script-model.
 package main
 
 import (
@@ -55,6 +55,9 @@ func run() error {
 		}
 		return server.Watch(os.Args[2], idleStop)
 	}
+	if len(os.Args) == 2 && os.Args[1] == "restart" {
+		return runRestart()
+	}
 	if len(os.Args) > 1 && os.Args[1] == "variant" {
 		rootPath, err := findRoot()
 		if err != nil {
@@ -88,6 +91,18 @@ func run() error {
 	failures := make(chan struct{}, 1)
 	go reimport.Run(rootPath, sources.WorkspaceFile(cacheDir), failures)
 	return proxy.Run(os.Stdin, os.Stdout, conn, rootPath, projects, failures, func() error { return server.CheckWatcher(cacheDir) })
+}
+
+// The clients start the new servers.
+func runRestart() error {
+	stoppedRoots, err := server.StopAll(root.CacheRoot())
+	for _, rootPath := range stoppedRoots {
+		fmt.Printf("stopped the server of %s\n", rootPath)
+	}
+	if len(stoppedRoots) == 0 && err == nil {
+		fmt.Println("no server runs")
+	}
+	return err
 }
 
 func findRoot() (string, error) {

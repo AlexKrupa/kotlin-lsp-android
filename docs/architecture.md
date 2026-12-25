@@ -40,6 +40,7 @@ the folder `<cache root>/<key>/`. The key is the first 12 hex characters of `sha
 | `<key>/server.log` | Log of the server. Each server start empties it. The Gradle import logs only warnings and errors, because its INFO lines grow the log by hundreds of MB per hour. |
 | `<key>/watcher-checked` | The size of `server.log` that the check for the file watcher failure read |
 | `<key>/watch.log` | Log of the watch process |
+| `<key>/watch.lock` | The watch process holds this lock. The file has its process ID, for `kotlin-lsp restart`. |
 | `<key>/root` | The root path, for the cleanup |
 | `<key>/variant` | The variant that `variant set` saved |
 | `<key>/variants.json` | The variants of each module |

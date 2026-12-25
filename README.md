@@ -160,6 +160,18 @@ with `git worktree remove`, the watch process stops the server within a minute a
 exits, and removes its cache folder and index. A cache folder from an older version has no `root` file and stays. If its server does not
 run, you can delete it by hand.
 
+### Restart after an update
+
+After an update of kotlin-lsp or of this binary, the running servers and clients still use the old
+version. `kotlin-lsp restart` stops the servers of all roots, from any folder:
+
+```fish
+brew upgrade kotlin-lsp; and kotlin-lsp restart
+```
+
+Neovim and Claude Code reconnect by themselves and start the new version. Other LSP clients can need a
+restart. A server with no client starts again at its next use.
+
 ### Root properties
 
 To configure the server of a root, put the optional file `.kotlin-lsp.properties` in the root. Each

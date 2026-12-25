@@ -16,6 +16,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 	"syscall"
 	"testing"
 	"time"
@@ -30,7 +31,6 @@ const (
 	// The first run downloads Gradle and the dependencies of the fixture.
 	warmupTimeout  = 15 * time.Minute
 	messageTimeout = 3 * time.Minute
-	stopTimeout    = 30 * time.Second
 )
 
 const (
@@ -157,9 +157,14 @@ func TestRealServer(t *testing.T) {
 			t.Error("no jar of the server has the class FileWatcherException")
 		}
 	})
+	t.Run("ends its clients at a restart", func(t *testing.T) {
+		project.restart(t)
+		// The Neovim plugin reconnects only after this exit code.
+		if got := editor.waitForExit(); got != 3 {
+			t.Errorf("exit code = %d, want 3", got)
+		}
+	})
 	t.Run("imports again after the fix of a failed import", func(t *testing.T) {
-		editor.close()
-		project.stopServer(t)
 		build, err := os.ReadFile(filepath.Join(project.root, "app", "build.gradle.kts"))
 		check(t, err)
 		project.write(t, "app/build.gradle.kts", `error("broken build")`)
@@ -210,6 +215,8 @@ func newProject(t *testing.T) project {
 	project.write(t, "lib/build.gradle.kts", string(libBuild)+libOptIn)
 	// The import after a failed import waits for a change of the git working tree.
 	project.write(t, ".gitignore", ".gradle/\nbuild/\n.kotlin/\n")
+	// The watch process stops the server of an interrupted test.
+	project.write(t, ".kotlin-lsp.properties", "idle-stop=5m\n")
 	project.git(t, "init", "-q")
 	project.git(t, "add", "-A")
 	project.git(t, "-c", "user.name=test", "-c", "user.email=test@example.com", "-c", "commit.gpgsign=false", "commit", "-q", "-m", "Fixture")
@@ -225,18 +232,10 @@ func newProject(t *testing.T) project {
 	if output, err := build.CombinedOutput(); err != nil {
 		t.Fatalf("build the binary: %v\n%s", err, output)
 	}
-	// The binary starts a watch process that outlives the test and writes into the removed temp
-	// folder. It ends at once if another one runs, and the test can stop this one.
-	watch := exec.Command(project.binary, "watch", project.cacheDir, "5m")
-	// In its own session, Ctrl-C does not end it, and it stops the server of the interrupted test.
-	watch.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
-	check(t, watch.Start())
 	t.Cleanup(func() {
 		// kotlin-lsp keeps the index outside of the temp folder.
 		indexDir, found := server.LoggedIndexDir(project.cacheDir)
-		project.stopServer(t)
-		_ = watch.Process.Kill()
-		_ = watch.Wait()
+		project.restart(t)
 		if found && filepath.Base(filepath.Dir(indexDir)) == "workspaces" {
 			check(t, os.RemoveAll(indexDir))
 		}
@@ -296,13 +295,13 @@ func (project project) warmUp(t *testing.T) {
 	}
 }
 
-func (project project) stopServer(t *testing.T) {
+func (project project) restart(t *testing.T) {
 	t.Helper()
-	check(t, server.Stop(project.cacheDir))
-	for deadline := time.Now().Add(stopTimeout); server.Runs(project.cacheDir); time.Sleep(100 * time.Millisecond) {
-		if time.Now().After(deadline) {
-			t.Fatalf("the server of %s still runs after %s", project.cacheDir, stopTimeout)
-		}
+	if output, err := exec.Command(project.binary, "restart").CombinedOutput(); err != nil {
+		t.Fatalf("restart: %v\n%s", err, output)
+	}
+	if server.Runs(project.cacheDir) {
+		t.Fatalf("the server of %s runs after the restart", project.cacheDir)
 	}
 }
 
@@ -312,7 +311,8 @@ type client struct {
 	stdin    io.WriteCloser
 	messages chan message
 	lastID   int
-	close    func()
+	// waitForExit returns the exit code of the binary.
+	waitForExit func() int
 }
 
 type message struct {
@@ -334,13 +334,16 @@ func (project project) connect(t *testing.T) *client {
 	check(t, err)
 	check(t, command.Start())
 	client := &client{project: project, stdin: stdin, messages: make(chan message, 1000)}
-	client.close = func() {
-		stdin.Close()
+	client.waitForExit = sync.OnceValue(func() int {
 		for range client.messages {
 		}
 		_ = command.Wait()
-	}
-	t.Cleanup(client.close)
+		return command.ProcessState.ExitCode()
+	})
+	t.Cleanup(func() {
+		stdin.Close()
+		client.waitForExit()
+	})
 	go func() {
 		defer close(client.messages)
 		reader := bufio.NewReader(stdout)

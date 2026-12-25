@@ -20,6 +20,16 @@ import (
 )
 
 func TestMain(m *testing.M) {
+	// StartWatch starts its own executable, which is the test binary here.
+	if len(os.Args) == 4 && os.Args[1] == "watch" {
+		// This process must not remove the real kotlin-lsp indexes.
+		workspacesDir = func() string { return "" }
+		if err := Watch(os.Args[2], time.Hour); err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(1)
+		}
+		os.Exit(0)
+	}
 	binDir, err := os.MkdirTemp("", "fakeserver")
 	if err != nil {
 		fmt.Fprintln(os.Stderr, err)
