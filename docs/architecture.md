@@ -23,7 +23,7 @@ flowchart LR
 | Process | Work |
 | --- | --- |
 | Proxy | Finds the root and copies the LSP messages. It adds the projects to `initialize` and sets `rootPath`, `rootUri`, and `workspaceFolders` to the root, so that all clients of the root share one index folder. At the `initialize` response, it reads `server.log` for a file watcher failure. After a failure, it stops the server and sends the error to the client. If no server runs, it starts one. After a failed import, it starts the next import. |
-| kotlin-lsp server | Analyzes the Kotlin code. It reads the library sources from `workspace.json`. |
+| kotlin-lsp server | Analyzes the Kotlin code. It reads the library sources from `workspace.json`. It runs with `MallocLargeCache=0`, so that macOS does not keep the large memory blocks that the server frees. |
 | Seed | At the first start of a new linked worktree, copies the cache folder of the main worktree and replaces its paths. Then it starts the server once to learn the index folder of the new root, stops it, and fills the folder with an APFS clone of the main index. If the server then exits before it listens, the proxy deletes the clone and starts the server again. |
 | Gradle run | Runs the init script `gradle/lsp-library-sources.gradle`: before the first server start, after `variant set`, and in each server import. It writes the library sources, the variants, and the `R` jars. In the server import, it gives each Android module a `compileKotlin` task with the Kotlin compiler options of the selected variant. |
 | Watch process | Stops the server after the `idle-stop` time with no client, 1 hour by default. Stops it within a minute if no client is connected and its root no longer exists. Writes the init script again after kotlin-lsp deletes it. Removes the caches of roots that no longer exist. |
@@ -107,13 +107,13 @@ build scripts of the Gradle target.
 ## Measurements
 
 In [nowinandroid](https://github.com/android/nowinandroid). The first row is for kotlin-lsp
-271.4960.0, the median of 10 runs. The other rows are for kotlin-lsp 271.3588.0. Each time starts
-at the start of the client.
+271.4960.0, the median of 10 runs. The other rows with no version are for kotlin-lsp 271.3588.0. Each
+time starts at the start of the client.
 
 | Step | Time or size |
 | --- | --- |
 | New server start with warm caches, until `intellij/ready-for-test` | about 19 s, 32 s with 271.3588.0 |
-| Memory of a server (RSS) | 2 GB after the start, 4.4 GB after a warm-up and a client |
+| Memory of a server (`footprint`) with one client and one open file, 271.6135.0, median of 3 runs | 1.9 GB, peak 3.0 GB. Without `MallocLargeCache=0`: 3.4 GB, peak 4.3 GB |
 | First definition result, with a warm-up | 2.9 s |
 | First definition result, without a warm-up | 4.6 s |
 | Warm-up of a new worktree with a copy of the main caches | 13 s |

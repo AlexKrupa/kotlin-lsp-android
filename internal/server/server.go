@@ -203,7 +203,9 @@ func start(root, cacheDir string, env []string) (net.Conn, error) {
 		"--log-category", importLogCategory+":WARNING")
 	command.Dir = root
 	// The prepare of Ensure can write the variant file after the caller made env.
-	command.Env = withVariant(env, cacheDir)
+	// macOS keeps freed large blocks for reuse, which adds more than 1 GB to a server. `man malloc`
+	// does not describe the variable.
+	command.Env = append(withVariant(env, cacheDir), "MallocLargeCache=0")
 	command.Stdout = logFile
 	command.Stderr = logFile
 	// The server outlives the client, so it must not get the signals of the terminal of the client.
