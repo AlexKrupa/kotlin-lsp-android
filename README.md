@@ -266,7 +266,7 @@ task of the selected variant. The server then knows the opt-ins of `optIn` and o
 | `make test` | Go tests with the race detector |
 | `make test-lua` | Neovim plugin tests, with no user configuration |
 | `make test-gradle` | Init script tests. `ANDROID_HOME` must be set |
-| `make test-server` | The binary with the installed `kotlin-lsp` server, in about 40 s. `ANDROID_HOME` must be set |
+| `make test-server` | The binary with the installed `kotlin-lsp` server, in about 50 s. `ANDROID_HOME` must be set |
 
 The repo relies on parts of kotlin-lsp that are not a stable API, for example log texts and
 notifications. Run `make test-server` after each update of kotlin-lsp. To test a version before you

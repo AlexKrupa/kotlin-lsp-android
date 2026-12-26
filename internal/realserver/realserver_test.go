@@ -157,6 +157,26 @@ func TestRealServer(t *testing.T) {
 			t.Error("no jar of the server has the class FileWatcherException")
 		}
 	})
+	// An editor of the main worktree is connected, so its server has the main index open.
+	t.Run("copies the index of the main worktree into a linked worktree", func(t *testing.T) {
+		linked := project.addWorktree(t)
+		// Only the linked worktree has the function in this file.
+		linked.write(t, "app/src/prod/kotlin/com/example/app/Flavor.kt", "package com.example.app\n")
+		linked.write(t, "app/src/prod/kotlin/com/example/app/Moved.kt", "package com.example.app\n\nfun flavorName() = \"moved\"\n")
+
+		linked.warmUp(t)
+
+		log, err := os.ReadFile(filepath.Join(linked.cacheDir, "server.log"))
+		check(t, err)
+		// A server with an empty index does not log this.
+		if want := "Workspace model restored from the database cache"; !bytes.Contains(log, []byte(want)) {
+			t.Errorf("server.log of the linked worktree has no text %q", want)
+		}
+		client := linked.connect(t)
+		client.open(t, mainPath)
+		assertContains(t, client.definition(t, mainPath, "flavorName"), linked.root+"/app/src/prod/kotlin/com/example/app/Moved.kt")
+		assertContains(t, client.definition(t, mainPath, "guarded()"), linked.root+"/"+libPath)
+	})
 	t.Run("ends its clients at a restart", func(t *testing.T) {
 		project.restart(t)
 		// The Neovim plugin reconnects only after this exit code.
@@ -234,10 +254,14 @@ func newProject(t *testing.T) project {
 	}
 	t.Cleanup(func() {
 		// kotlin-lsp keeps the index outside of the temp folder.
-		indexDir, found := server.LoggedIndexDir(project.cacheDir)
 		project.restart(t)
-		if found && filepath.Base(filepath.Dir(indexDir)) == "workspaces" {
-			check(t, os.RemoveAll(indexDir))
+		logs, err := filepath.Glob(filepath.Join(cacheRoot, "*", "server.log"))
+		check(t, err)
+		for _, log := range logs {
+			indexDir, found := server.LoggedIndexDir(filepath.Dir(log))
+			if found && filepath.Base(filepath.Dir(indexDir)) == "workspaces" {
+				check(t, os.RemoveAll(indexDir))
+			}
 		}
 	})
 	return project
@@ -279,6 +303,16 @@ func (project project) git(t *testing.T, args ...string) {
 	if output, err := command.CombinedOutput(); err != nil {
 		t.Fatalf("git %s: %v\n%s", strings.Join(args, " "), err, output)
 	}
+}
+
+// addWorktree returns a new linked worktree with the committed files of the project.
+func (project project) addWorktree(t *testing.T) project {
+	t.Helper()
+	linked := project
+	linked.root = filepath.Join(filepath.Dir(project.root), "linked")
+	linked.cacheDir = root.CacheDir(linked.root)
+	project.git(t, "worktree", "add", "-q", "-b", "linked", linked.root)
+	return linked
 }
 
 func (project project) warmUp(t *testing.T) {
