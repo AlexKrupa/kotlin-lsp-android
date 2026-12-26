@@ -69,7 +69,7 @@ func TestPrepareRunsGradlewWithScriptAndEnv(t *testing.T) {
 	report := filepath.Join(root, "report")
 	fakeGradlew(t, root, `echo "$PWD|$*|$SOME_VARIABLE" >> `+report)
 
-	if err := Prepare(root, scriptPath, append(os.Environ(), "SOME_VARIABLE=value")); err != nil {
+	if err := Prepare(root, t.TempDir(), scriptPath, append(os.Environ(), "SOME_VARIABLE=value")); err != nil {
 		t.Fatal(err)
 	}
 
@@ -88,7 +88,7 @@ func TestPrepareRunsGradlewWithScriptAndEnv(t *testing.T) {
 func TestPrepareReportsMissingGradlew(t *testing.T) {
 	root := t.TempDir()
 
-	err := Prepare(root, filepath.Join(t.TempDir(), "script.gradle"), os.Environ())
+	err := Prepare(root, t.TempDir(), filepath.Join(t.TempDir(), "script.gradle"), os.Environ())
 
 	if err == nil || !strings.Contains(err.Error(), root) {
 		t.Fatalf("error = %v, want an error that names %s", err, root)
@@ -99,7 +99,7 @@ func TestPrepareReportsFailedGradlew(t *testing.T) {
 	root := t.TempDir()
 	fakeGradlew(t, root, "exit 3")
 
-	err := Prepare(root, filepath.Join(t.TempDir(), "script.gradle"), os.Environ())
+	err := Prepare(root, t.TempDir(), filepath.Join(t.TempDir(), "script.gradle"), os.Environ())
 
 	if err == nil || !strings.Contains(err.Error(), root) {
 		t.Fatalf("error = %v, want an error that names %s", err, root)
@@ -111,7 +111,7 @@ func TestPrepareIgnoresFailedRClassJarsAfterLibrarySources(t *testing.T) {
 	report := filepath.Join(root, "report")
 	fakeGradlew(t, root, `echo "$4" >> `+report+`; [ "$4" = lspLibrarySources ]`)
 
-	err := Prepare(root, filepath.Join(t.TempDir(), "script.gradle"), os.Environ())
+	err := Prepare(root, t.TempDir(), filepath.Join(t.TempDir(), "script.gradle"), os.Environ())
 
 	content, _ := os.ReadFile(report)
 	if string(content) != "lspLibrarySources\nlspRClassJars\n" {
@@ -122,11 +122,45 @@ func TestPrepareIgnoresFailedRClassJarsAfterLibrarySources(t *testing.T) {
 	}
 }
 
+func TestPrepareMissingBuildsOnlyRClassJarsOnceForCacheWithoutThem(t *testing.T) {
+	root, cacheDir := t.TempDir(), t.TempDir()
+	writeWorkspaceJson(t, cacheDir)
+	report := filepath.Join(root, "report")
+	fakeGradlew(t, root, `echo "$4" >> `+report+`; exit 3`)
+
+	for range 2 {
+		if err := PrepareMissing(root, cacheDir, filepath.Join(cacheDir, "script.gradle"), os.Environ()); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	if content, _ := os.ReadFile(report); string(content) != "lspRClassJars\n" {
+		t.Fatalf("gradlew tasks = %q, want one run of lspRClassJars", content)
+	}
+}
+
+func TestPrepareMissingRunsBothTasksWithoutWorkspaceJson(t *testing.T) {
+	root, cacheDir := t.TempDir(), t.TempDir()
+	if err := os.Mkdir(filepath.Join(cacheDir, "r-jars"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	report := filepath.Join(root, "report")
+	fakeGradlew(t, root, `echo "$4" >> `+report)
+
+	if err := PrepareMissing(root, cacheDir, filepath.Join(cacheDir, "script.gradle"), os.Environ()); err != nil {
+		t.Fatal(err)
+	}
+
+	if content, _ := os.ReadFile(report); string(content) != "lspLibrarySources\nlspRClassJars\n" {
+		t.Fatalf("gradlew tasks = %q, want lspLibrarySources, then lspRClassJars", content)
+	}
+}
+
 func TestFailedPrepareLeavesNoJsonProject(t *testing.T) {
 	root, cacheDir := t.TempDir(), t.TempDir()
 	fakeGradlew(t, root, "exit 3")
 
-	if err := Prepare(root, filepath.Join(cacheDir, "script.gradle"), os.Environ()); err == nil {
+	if err := Prepare(root, cacheDir, filepath.Join(cacheDir, "script.gradle"), os.Environ()); err == nil {
 		t.Fatal("Prepare returned no error for a failed Gradle run")
 	}
 	projects := Projects(root, cacheDir)

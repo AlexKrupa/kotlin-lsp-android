@@ -131,7 +131,7 @@ class LibrarySourcesTest : FixtureBuildTest() {
             }
 
             android {
-                namespace = "com.example.$name"
+                namespace = "com.example.${name.replace('/', '.')}"
                 compileSdk = 36
                 defaultConfig {
                     minSdk = 24
@@ -143,11 +143,16 @@ class LibrarySourcesTest : FixtureBuildTest() {
             }
             """.trimIndent()
         )
-        File(projectDir, "settings.gradle.kts").appendText("\ninclude(\":$name\")\n")
+        File(projectDir, "settings.gradle.kts").appendText("\ninclude(\":${name.replace('/', ':')}\")\n")
     }
 
     /** The file dependencies of the compile classpaths in the jar view, as the import of kotlin-lsp sees them. */
-    private fun compileFileDependencies(projectDir: File, outputDir: File, projectPaths: List<String>): Map<String, Map<String, Set<String>>> {
+    private fun compileFileDependencies(
+        projectDir: File,
+        outputDir: File,
+        projectPaths: List<String>,
+        arguments: List<String> = emptyList(),
+    ): Map<String, Map<String, Set<String>>> {
         val script = File(tempDir, "file-dependencies.gradle")
         script.writeText(
             """
@@ -175,7 +180,7 @@ class LibrarySourcesTest : FixtureBuildTest() {
             }
             """.trimIndent()
         )
-        runInitScript(projectDir, outputDir, listOf("-I", script.absolutePath) + projectPaths.map { "$it:writeFileDependencies" })
+        runInitScript(projectDir, outputDir, listOf("-I", script.absolutePath) + arguments + projectPaths.map { "$it:writeFileDependencies" })
         return projectPaths.associateWith { path ->
             File(projectDir, "${path.removePrefix(":").replace(':', '/')}/build/file-dependencies.txt").readLines()
                 .filter { it.isNotEmpty() }
@@ -272,8 +277,21 @@ class LibrarySourcesTest : FixtureBuildTest() {
 
         runInitScript(projectDir, outputDir, listOf("lspRClassJars"))
 
-        val rClassJar = File(outputDir, "r-jars/lib/R.jar")
+        val rClassJar = File(outputDir, "r-jars/debug/lib/R.jar")
         assertTrue("com/example/lib/R\$string.class" in jarEntryNames(rClassJar.path), jarEntryNames(rClassJar.path).toString())
+    }
+
+    @Test
+    fun keepsRClassJarOfOtherVariant() {
+        val projectDir = copyFixture("android")
+        addStrings(File(projectDir, "lib"))
+        val outputDir = File(tempDir, "out")
+        runInitScript(projectDir, outputDir, listOf("lspRClassJars"))
+
+        runInitScript(projectDir, outputDir, listOf("lspRClassJars", "-Plsp.android.variant=release"))
+
+        val jars = File(outputDir, "r-jars").walk().filter { it.isFile }.map { it.relativeTo(outputDir).path }.toSet()
+        assertEquals(setOf("r-jars/debug/lib/R.jar", "r-jars/release/lib/R.jar"), jars)
     }
 
     @Test
@@ -287,7 +305,7 @@ class LibrarySourcesTest : FixtureBuildTest() {
                 "    androidTestImplementation(project(\":testing\"))\n}\n"
         )
         val outputDir = File(tempDir, "out")
-        val jars = listOf("lib", "base", "internal", "testing").associateWith { File(outputDir, "r-jars/$it/R.jar") }
+        val jars = listOf("lib", "base", "internal", "testing").associateWith { File(outputDir, "r-jars/debug/$it/R.jar") }
         jars.values.forEach { writeJar(it) }
 
         val files = compileFileDependencies(projectDir, outputDir, listOf(":app", ":lib", ":base"))
@@ -301,6 +319,25 @@ class LibrarySourcesTest : FixtureBuildTest() {
         assertEquals(withTesting, lib["debugUnitTestCompileClasspath"])
         assertEquals(withTesting, lib["debugAndroidTestCompileClasspath"])
         assertEquals(emptySet<String>(), base["debugCompileClasspath"].orEmpty())
+    }
+
+    @Test
+    fun addsRClassJarOfVariantOfEachDependency() {
+        val projectDir = copyFixture("android")
+        addAndroidLibrary(projectDir, "staging")
+        File(projectDir, "staging/build.gradle.kts")
+            .appendText("\nandroid.buildTypes.create(\"staging\") { matchingFallbacks += \"debug\" }\n")
+        File(projectDir, "lib/build.gradle.kts").appendText("\ndependencies {\n    testImplementation(project(\":staging\"))\n}\n")
+        val outputDir = File(tempDir, "out")
+        val jars = listOf("debug", "staging").flatMap { variant ->
+            listOf("lib", "staging").map { File(outputDir, "r-jars/$variant/$it/R.jar") }
+        }
+        jars.forEach { writeJar(it) }
+
+        val files = compileFileDependencies(projectDir, outputDir, listOf(":lib"), listOf("-Plsp.android.variant=staging"))
+
+        val expected = setOf("r-jars/debug/lib/R.jar", "r-jars/staging/staging/R.jar").map { File(outputDir, it).path }.toSet()
+        assertEquals(expected, files.getValue(":lib")["debugUnitTestCompileClasspath"])
     }
 
     @Test

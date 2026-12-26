@@ -540,7 +540,7 @@ void copyLibraryRClassJar(Project project, Provider<String> selectedVariant) {
             def name = selectedVariant.map { "generate${it.capitalize()}RFile".toString() }.getOrElse('')
             project.tasks.named({ it == name } as Spec<String>).collect { it.getRClassOutputJar() }
         })
-        task.into(project.providers.environmentVariable('KOTLIN_LSP_ANDROID_OUTPUT').map { new File(it, rClassJarDir(project)) })
+        task.into(project.providers.environmentVariable('KOTLIN_LSP_ANDROID_OUTPUT').map { new File(it, rClassJarDir(project, selectedVariant)) })
     }
     project.rootProject.tasks.named('lspRClassJars') { it.dependsOn(copy) }
 }
@@ -563,8 +563,9 @@ void addKotlinCompilerOptions(Project project, Provider<String> selectedVariant)
     }
 }
 
-String rClassJarDir(Project project) {
-    return "r-jars${project.buildTreePath.replace(':', '/')}"
+// The server reads a jar at a path only once, so each variant has its own path.
+String rClassJarDir(Project project, Provider<String> selectedVariant) {
+    return "r-jars/${selectedVariant.getOrElse('')}${project.buildTreePath.replace(':', '/')}"
 }
 
 // The import of kotlin-lsp puts the R jars only on the main variant. The test components get the
@@ -577,7 +578,8 @@ void addRClassJarsToClasspath(Project project) {
         variant.nestedComponents.each { component ->
             def jars = project.files({
                 rClassProjects(project, component.compileConfiguration)
-                    .collect { new File(outputDir.get(), "${rClassJarDir(it)}/R.jar") }
+                    .findAll { it.extensions.extraProperties.has('lspSelectedVariant') }
+                    .collect { new File(outputDir.get(), "${rClassJarDir(it, it.extensions.extraProperties.get('lspSelectedVariant'))}/R.jar") }
                     .findAll { it.isFile() }
             })
             // A nested component `<variant>UnitTest` has the configuration `test<Variant>CompileOnly`.

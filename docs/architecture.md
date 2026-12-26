@@ -46,6 +46,7 @@ the folder `<cache root>/<key>/`. The key is the first 12 hex characters of `sha
 | `<key>/variants.json` | The variants of each module |
 | `<key>/library-sources/workspace.json` | The libraries with their sources, for the server |
 | `<key>/library-sources/gradle-scripts.json` | The Gradle script model |
+| `<key>/r-jars/<variant>/<module>/R.jar` | The `R` jar of each library module. `<variant>` is the selected variant of the module. A server reads a jar at a path only once. With no `r-jars` folder, the jars are built before the next first client of the worktree connects. |
 | `<key>/download-started` | Has the time of `missing-sources.json` at the last start of the download. A newer list starts the download again. |
 | `<key>/last-import` | The time of the last import. The script model runs only after a new import. |
 | `download.log` | Log of the background downloads of the Android SDK and Gradle sources |

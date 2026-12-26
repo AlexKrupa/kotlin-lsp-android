@@ -158,15 +158,11 @@ func startServer(rootPath string) (net.Conn, []lsp.Project, error) {
 	env := server.Env(cacheDir, scriptPath, read)
 	var seeded seed.Result
 	prepare := func() {
-		if sources.Exists(cacheDir) {
-			return
-		}
-		seeded = seed.Run(rootPath, cacheDir, env)
-		if seeded.CacheComplete {
-			return
+		if !sources.Exists(cacheDir) {
+			seeded = seed.Run(rootPath, cacheDir, env)
 		}
 		// If this run fails, the server starts without library sources.
-		if err := sources.Prepare(rootPath, scriptPath, env); err != nil {
+		if err := sources.PrepareMissing(rootPath, cacheDir, scriptPath, env); err != nil {
 			fmt.Fprintf(os.Stderr, "kotlin-lsp-android: library sources: %v\n", err)
 		}
 	}

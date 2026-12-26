@@ -111,7 +111,7 @@ func TestRealServer(t *testing.T) {
 		assertContains(t, editor.definition(t, mainPath, "R.string"), "/prodDebug/processProdDebugResources/R.jar!/")
 	})
 	t.Run("runs the init script in its import", func(t *testing.T) {
-		assertContains(t, editor.definition(t, mainTestPath, "R.string"), project.cacheDir+"/r-jars/lib/R.jar!/")
+		assertContains(t, editor.definition(t, mainTestPath, "R.string"), project.cacheDir+"/r-jars/debug/lib/R.jar!/")
 	})
 	t.Run("reads the compiler options of an Android module", func(t *testing.T) {
 		assertContains(t, editor.diagnostics(t, mainPath), "OPT_IN_USAGE_ERROR")
