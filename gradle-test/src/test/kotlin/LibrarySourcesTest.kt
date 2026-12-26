@@ -295,6 +295,20 @@ class LibrarySourcesTest : FixtureBuildTest() {
     }
 
     @Test
+    fun keepsRClassJarOfNestedLibrary() {
+        val projectDir = copyFixture("android")
+        addStrings(File(projectDir, "lib"))
+        addAndroidLibrary(projectDir, "lib/nested")
+        val outputDir = File(tempDir, "out")
+        runInitScript(projectDir, outputDir, listOf(":lib:nested:lspRClassJar"))
+
+        runInitScript(projectDir, outputDir, listOf(":lib:lspRClassJar"))
+
+        assertTrue(File(outputDir, "r-jars/debug/lib/R.jar").isFile)
+        assertTrue(File(outputDir, "r-jars/debug/lib/nested/R.jar").isFile)
+    }
+
+    @Test
     fun addsRClassJarsOfModuleAndApiDependencies() {
         val projectDir = copyFixture("android")
         addAndroidLibrary(projectDir, "internal")

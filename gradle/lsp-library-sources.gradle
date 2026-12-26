@@ -533,9 +533,10 @@ void addRClassJar(Project project, Provider<String> selectedVariant) {
 // The import of kotlin-lsp puts the R jar of a library only on the main variant, not on the tests.
 // The test classpaths get a copy. A jar in the build folder fails the import, because Gradle finds
 // the output of a task that no task depends on. Thus the separate run copies the jar to the output
-// folder.
+// folder. It is no Sync task, which deletes the jars of the nested modules `:lib:nested` in the folder
+// of `:lib`.
 void copyLibraryRClassJar(Project project, Provider<String> selectedVariant) {
-    def copy = project.tasks.register('lspRClassJar', Sync) { task ->
+    def copy = project.tasks.register('lspRClassJar', Copy) { task ->
         task.from({
             def name = selectedVariant.map { "generate${it.capitalize()}RFile".toString() }.getOrElse('')
             project.tasks.named({ it == name } as Spec<String>).collect { it.getRClassOutputJar() }
