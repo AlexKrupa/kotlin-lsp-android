@@ -56,6 +56,7 @@ fun uri() = "https://example.com".toUri()
 fun flavor() = flavorName()
 fun withoutOptIn() = guarded()
 fun layout() = R.layout.main_layout
+fun addedFolder() = listOf(R.string.only_in_added_folder, R.string.in_added_folder_too)
 fun libraryId() = androidx.core.R.id.accessibility_custom_action_0
 `,
 	mainTestPath: `package com.example.app
@@ -69,11 +70,25 @@ fun libraryIdInTest() = androidx.core.R.id.accessibility_custom_action_0
 fun libTitleInTest() = com.example.lib.R.string.lib_title
 fun titleInTest() = R.string.title
 fun ownTitle() = com.example.app.test.R.string.only_in_test
+fun addedFolder() = com.example.app.test.R.string.only_in_added_test_folder
 `,
 	"app/src/main/res/layout/main_layout.xml": `<LinearLayout/>
 `,
 	"app/src/androidTest/res/values/strings.xml": `<resources>
     <string name="only_in_test">Test</string>
+</resources>
+`,
+	"app/extra/res/values/strings.xml": `<resources>
+    <string name="only_in_added_folder">Added</string>
+    <string name="in_added_folder_too">Added</string>
+</resources>
+`,
+	"app/extraTest/res/values/strings.xml": `<resources>
+    <string name="only_in_added_test_folder">Added</string>
+</resources>
+`,
+	"app/src/main/res/values/more_strings.xml": `<resources>
+    <string name="in_added_folder_too">Main</string>
 </resources>
 `,
 	demoStringsPath: `<resources>
@@ -102,6 +117,13 @@ fun withOptIn() = guarded()
 </resources>
 `,
 }
+
+const appFolders = `
+androidComponents.onVariants { variant ->
+    variant.sources.res?.addStaticSourceDirectory("extra/res")
+    variant.androidTest?.sources?.res?.addStaticSourceDirectory("extraTest/res")
+}
+`
 
 const libOptIn = `
 kotlin {
@@ -147,6 +169,9 @@ func TestRealServer(t *testing.T) {
 			{mainPath, "main_layout", "app/src/main/res/layout/main_layout.xml", 0},
 			{mainTestPath, "lib_title", "lib/src/main/res/values/strings.xml", 1},
 			{androidTestPath, "only_in_test", "app/src/androidTest/res/values/strings.xml", 1},
+			{mainPath, "only_in_added_folder", "app/extra/res/values/strings.xml", 1},
+			{mainPath, "in_added_folder_too", "app/extra/res/values/strings.xml", 2},
+			{androidTestPath, "only_in_added_test_folder", "app/extraTest/res/values/strings.xml", 1},
 		} {
 			locations := editor.definitions(t, test.path, test.name)
 			if len(locations) != 1 || locations[0].URI != editor.uri(test.resourcePath) || locations[0].Range.Start.Line != test.lineIndex {
@@ -325,18 +350,22 @@ func TestRealServer(t *testing.T) {
 		})
 	})
 	t.Run("follows saved resources with no build and no restart", func(t *testing.T) {
-		const newStrings = "lib/src/main/res/values/new.xml"
 		record := project.serverRecord(t)
-		editor.withCode(t, mainPath, "fun new() = com.example.lib.R.string.just_saved", func(line addedLine) {
-			waitUntil(t, line.isUnresolved)
-			for range 5 {
-				project.write(t, newStrings, `<resources><string name="just_saved">New</string></resources>`)
-				added := waitUntil(t, line.isResolved)
-				check(t, os.Remove(filepath.Join(project.root, newStrings)))
-				deleted := waitUntil(t, line.isUnresolved)
-				t.Logf("new name after %s, deleted name after %s", added, deleted)
-			}
-		})
+		for _, test := range []struct{ code, path string }{
+			{"fun new() = com.example.lib.R.string.just_saved", "lib/src/main/res/values/new.xml"},
+			{"fun new() = R.string.just_saved", "app/extra/res/values/new.xml"},
+		} {
+			editor.withCode(t, mainPath, test.code, func(line addedLine) {
+				waitUntil(t, line.isUnresolved)
+				for range 5 {
+					project.write(t, test.path, `<resources><string name="just_saved">New</string></resources>`)
+					added := waitUntil(t, line.isResolved)
+					check(t, os.Remove(filepath.Join(project.root, test.path)))
+					deleted := waitUntil(t, line.isUnresolved)
+					t.Logf("%s: new name after %s, deleted name after %s", test.path, added, deleted)
+				}
+			})
+		}
 		if got := project.serverRecord(t); got != record {
 			t.Errorf("server = %s, want %s", got, record)
 		}
@@ -480,6 +509,7 @@ func newProject(t *testing.T) project {
 	for path, content := range projectFiles {
 		project.write(t, path, content)
 	}
+	project.write(t, "app/build.gradle.kts", project.read(t, "app/build.gradle.kts")+appFolders)
 	project.write(t, "lib/build.gradle.kts", project.read(t, "lib/build.gradle.kts")+libOptIn)
 	// With KSP, the import compiles the modules.
 	for _, path := range []string{"app/build.gradle.kts", "lib/build.gradle.kts"} {

@@ -148,6 +148,68 @@ class RClassesTest : FixtureBuildTest() {
         assertEquals(listOf("lib/src/debug/res", "lib/src/main/res", "lib/build/generated/res/generateResources"), folders)
     }
 
+    private fun addResourceFolders(projectDir: File) {
+        for (folder in listOf("app/extra/res", "app/extraTest/res")) {
+            File(projectDir, folder).mkdirs()
+        }
+        File(projectDir, "app/build.gradle.kts").appendText(
+            """
+
+            androidComponents.onVariants { variant ->
+                variant.sources.res?.addStaticSourceDirectory("extra/res")
+                variant.androidTest?.sources?.res?.addStaticSourceDirectory("extraTest/res")
+            }
+            """.trimIndent()
+        )
+    }
+
+    @Test
+    fun listsAddedFoldersFirst() {
+        val projectDir = copyFixture("android")
+        addResourceFolders(projectDir)
+
+        runInitScript(projectDir, outputDir)
+
+        assertEquals(
+            listOf("extra", "src/demoDebug", "src/debug", "src/demo", "src/main").map { "app/$it/res" },
+            sourceSet(":app", "main").folders(projectDir),
+        )
+        assertEquals("app/extraTest/res", sourceSet(":app", "androidTest").folders(projectDir).first())
+    }
+
+    private fun useAgp8(projectDir: File) {
+        val rootBuild = File(projectDir, "build.gradle.kts")
+        rootBuild.writeText(rootBuild.readText().replace("9.3.2", "8.13.0"))
+        for (module in listOf("app", "lib")) {
+            addToAndroidBlock(File(projectDir, "$module/build.gradle.kts"), "buildToolsVersion = \"36.0.0\"")
+        }
+    }
+
+    /** AGP 8.13 fails with Gradle 9.6 or later. */
+    private val agp8GradleVersion = "9.5.0"
+
+    @Test
+    fun listsAddedFoldersWithAgp8() {
+        val projectDir = copyFixture("android")
+        useAgp8(projectDir)
+        addResourceFolders(projectDir)
+
+        runInitScript(projectDir, outputDir, gradleVersion = agp8GradleVersion)
+
+        assertEquals("app/extra/res", sourceSet(":app", "main").folders(projectDir).first())
+        assertEquals("app/extraTest/res", sourceSet(":app", "androidTest").folders(projectDir).first())
+    }
+
+    @Test
+    fun listsAddedFoldersOfModuleWithResValues() {
+        val projectDir = copyFixture("resources")
+
+        runInitScript(projectDir, outputDir)
+
+        assertEquals("app/extra/res", sourceSet(":app", "main").folders(projectDir).first())
+        assertEquals("app/extraTest/res", sourceSet(":app", "androidTest").folders(projectDir).first())
+    }
+
     @Test
     fun listsModulesOfIncludedBuild() {
         val projectDir = copyFixture("android")
@@ -345,16 +407,14 @@ class RClassesTest : FixtureBuildTest() {
     @Test
     fun keepsInputsOfTasksThatImportRunsWithAgp8() {
         val projectDir = copyFixture("android")
-        val rootBuild = File(projectDir, "build.gradle.kts")
-        rootBuild.writeText(rootBuild.readText().replace("9.3.2", "8.13.0"))
+        useAgp8(projectDir)
         addPlugins(projectDir, "kotlin(\"android\") version \"2.3.0\" apply false")
         for (module in listOf("app", "lib")) {
             addPlugins(File(projectDir, module), "kotlin(\"android\")")
-            addToAndroidBlock(File(projectDir, "$module/build.gradle.kts"), "buildToolsVersion = \"36.0.0\"\nkotlin.jvmToolchain(17)")
+            addToAndroidBlock(File(projectDir, "$module/build.gradle.kts"), "kotlin.jvmToolchain(17)")
         }
         addAnnotationProcessors(projectDir, "kotlin(\"kapt\")")
 
-        // AGP 8.13 fails with Gradle 9.6 or later.
-        assertImportKeepsInputs(projectDir, gradleVersion = "9.5.0")
+        assertImportKeepsInputs(projectDir, gradleVersion = agp8GradleVersion)
     }
 }

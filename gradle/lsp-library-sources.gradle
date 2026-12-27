@@ -692,9 +692,30 @@ Map<String, Object> sourceSet(Project project, component, List<String> names) {
     def folders = names.collectMany { android.sourceSets.findByName(it)?.res?.srcDirs ?: [] }
     return [
         namespace      : component.namespace.get(),
-        resourceFolders: (folders + generatedResourceFolders(project, component))*.absolutePath.unique(),
+        // AGP gives the added folders the highest priority.
+        resourceFolders: (addedResourceFolders(project, component) + folders + generatedResourceFolders(project, component))*.absolutePath.unique(),
         extraNames     : resValueNames(project, component),
     ]
+}
+
+// The public `res.static` fails with `resValue`s, and it has no added folders with flavors.
+Collection<File> addedResourceFolders(Project project, component) {
+    def res = component.sources.res
+    return internalApis.call(
+        product: "AGP ${LspInternalApis.versionOf(res.class)}",
+        lost: 'R names from folders of addStaticSourceDirectory',
+        api: 'LayeredSourceDirectoriesImpl.getVariantSourcesWithFilter',
+        otherwise: [],
+    ) {
+        def filterType = res.class.classLoader.loadClass('kotlin.jvm.functions.Function1')
+        def layers = res.getVariantSourcesWithFilter({ it.isUserAdded() && !it.isGenerated() }.asType(filterType))
+        // Each variant has a layer for `main`, also with no added folder.
+        if (!layers) {
+            throw new LspWrongResult('The result has no source layers')
+        }
+        // AGP 8 has providers of folders in the map, and AGP 9 has file collections.
+        return project.files(layers.values()).files
+    }
 }
 
 List<Map<String, String>> resValueNames(Project project, component) {

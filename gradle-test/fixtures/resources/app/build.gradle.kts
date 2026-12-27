@@ -17,3 +17,8 @@ android {
 dependencies {
     implementation(project(":lib"))
 }
+
+androidComponents.onVariants { variant ->
+    variant.sources.res?.addStaticSourceDirectory("extra/res")
+    variant.androidTest?.sources?.res?.addStaticSourceDirectory("extraTest/res")
+}

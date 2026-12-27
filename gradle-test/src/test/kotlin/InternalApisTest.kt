@@ -4,6 +4,7 @@ import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import org.junit.jupiter.api.Assertions.assertEquals
+import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
 
@@ -58,6 +59,38 @@ class InternalApisTest : FixtureBuildTest() {
         runInitScript(projectDir, outputDir)
 
         assertEquals(emptyList<Map<String, String>>(), problems())
+    }
+
+    @Test
+    fun keepsOtherResourceFoldersWithoutApiOfAddedFolders() {
+        val projectDir = copyFixture("resources")
+
+        runInitScript(projectDir, outputDir, script = scriptWithoutApi("getVariantSourcesWithFilter"))
+
+        assertEquals(
+            listOf(
+                mapOf(
+                    "product" to "AGP 9.3.2",
+                    "lost" to "R names from folders of addStaticSourceDirectory",
+                    "api" to "LayeredSourceDirectoriesImpl.removedApi",
+                    "error" to "MissingMethodException",
+                )
+            ),
+            problems(),
+        )
+        val modules = File(outputDir, "library-sources/modules.json").readText()
+        assertTrue("app/src/main/res" in modules, modules)
+        assertFalse("app/extra/res" in modules, modules)
+    }
+
+    @Test
+    fun writesProblemOfResultWithNoSourceLayers() {
+        val projectDir = copyFixture("resources")
+        val call = ".asType(filterType))"
+
+        runInitScript(projectDir, outputDir, script = changedScript(call, "$call.findAll { false }"))
+
+        assertEquals("The result has no source layers", problems().single()["error"])
     }
 
     @Test

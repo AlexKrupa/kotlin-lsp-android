@@ -37,8 +37,8 @@ func TestHasSameNamesAsAGP(t *testing.T) {
 		}
 		return set
 	}
-	appMain := set("com.example.app", "app/src/debug/res", "app/src/main/res")
-	appTest := set("com.example.app.test", "app/src/androidTest/res")
+	appMain := set("com.example.app", "app/extra/res", "app/src/debug/res", "app/src/main/res")
+	appTest := set("com.example.app.test", "app/extraTest/res", "app/src/androidTest/res")
 	appMain.ExtraNames = []extraName{{Type: "string", Name: "from.res.value"}}
 	appTest.ExtraNames = appMain.ExtraNames
 	f.list(
