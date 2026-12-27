@@ -158,7 +158,7 @@ build scripts of the Gradle target.
 
 In [nowinandroid](https://github.com/android/nowinandroid). The first row is for kotlin-lsp
 271.4960.0, the median of 10 runs. The other rows with no version are for kotlin-lsp 271.3588.0. Each
-time starts at the start of the client.
+time starts at the start of the client. In all runs of this section, each worktree had its own server.
 
 | Step | Time or size |
 | --- | --- |

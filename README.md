@@ -241,13 +241,19 @@ task of the selected variant. The server then knows the opt-ins of `optIn` and o
   next lookup takes less than 0.1 s. The references do one lookup for each match of the name, for
   example 1.8 s for the 31 matches of `namespace`.
 - After a `clean` or a new resource, the `R` class of an app changes only after a Gradle build of
-  the app and the next server start. An import that changes the jar has no effect, because the
-  server reads it only at its start.
+  the app and `kotlin-lsp restart`. An import that changes the jar has no effect, because the
+  server reads a jar at a path only once.
 - The `R` class of a library changes only after `kotlin-lsp variant set` with the variant of the root
   and `kotlin-lsp restart`. The first command builds the `R` jars, but the running server does not
   read a changed jar again.
 - A new worktree gets the `R` jars and the variant of the main worktree. A branch with new
   resources has an old `R` class until these two commands.
+- Without a `java-home` key, two clients of one worktree can have a different `JAVA_HOME`, for example
+  Neovim and Claude Code. Each connection with another `JAVA_HOME` than the last one then starts a
+  full import. Set `java-home` to prevent this.
+- The server and its imports have the environment variables of the client that started the server, for
+  example `ANDROID_HOME` or `ORG_GRADLE_PROJECT_*`. Only `JAVA_HOME` is separate for each worktree. If
+  another worktree needs other values, set `shared-server=false` in it.
 - After a change of the time of a build script, kotlin-lsp starts a full import, also with the
   same content. Examples are `sed -i` on all files or a `git checkout`. After an automatic import,
   the next burst of file writes, for example a mass edit, can start one more import. The binary
