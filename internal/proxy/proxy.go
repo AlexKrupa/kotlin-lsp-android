@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"net"
+	"syscall"
 
 	"github.com/AlexKrupa/kotlin-lsp-android/internal/lsp"
 )
@@ -18,11 +19,11 @@ var ErrServerClosed = errors.New("the server closed the connection")
 // Run copies messages between the client and the server. After a failed Gradle import, it sends
 // to failures without a wait. It calls check with the initialize response. If check fails, Run
 // sends the error to the client and ends.
-func Run(clientIn io.Reader, clientOut io.Writer, conn net.Conn, root string, projects []lsp.Project, failures chan<- struct{}, check func(response []byte) error) error {
+func Run(clientIn io.Reader, clientOut io.Writer, conn net.Conn, workspace lsp.Workspace, failures chan<- struct{}, check func(response []byte) error) error {
 	defer conn.Close()
 	done := make(chan error, 2)
 	initializeIDs := make(chan json.RawMessage, 1)
-	go func() { done <- copyToServer(clientIn, conn, root, projects, initializeIDs) }()
+	go func() { done <- copyToServer(clientIn, conn, workspace, initializeIDs) }()
 	go func() { done <- copyToClient(conn, clientOut, failures, initializeIDs, check) }()
 	return <-done
 }
@@ -33,11 +34,8 @@ func copyToClient(conn net.Conn, clientOut io.Writer, failures chan<- struct{}, 
 	checked := false
 	for {
 		body, err := lsp.ReadMessage(reader)
-		if errors.Is(err, io.EOF) {
-			return ErrServerClosed
-		}
 		if err != nil {
-			return fmt.Errorf("read server message: %w", err)
+			return fmt.Errorf("read server message: %w", serverError(err))
 		}
 		if !checked {
 			// The ID is here before the response, because copyToServer sends it before the request.
@@ -66,7 +64,7 @@ func copyToClient(conn net.Conn, clientOut io.Writer, failures chan<- struct{}, 
 	}
 }
 
-func copyToServer(clientIn io.Reader, conn net.Conn, root string, projects []lsp.Project, initializeIDs chan<- json.RawMessage) error {
+func copyToServer(clientIn io.Reader, conn net.Conn, workspace lsp.Workspace, initializeIDs chan<- json.RawMessage) error {
 	reader := bufio.NewReader(clientIn)
 	// Only the first message of a client is the initialize request, so later bodies need no decode.
 	rewritten := false
@@ -79,16 +77,27 @@ func copyToServer(clientIn io.Reader, conn net.Conn, root string, projects []lsp
 			return fmt.Errorf("read client message: %w", err)
 		}
 		if !rewritten {
-			if body, err = lsp.RewriteInitialize(body, root, projects); err != nil {
+			if body, err = lsp.RewriteInitialize(body, workspace); err != nil {
 				return err
 			}
 			rewritten = true
 			initializeIDs <- messageID(body)
 		}
 		if err := lsp.WriteMessage(conn, body); err != nil {
-			return fmt.Errorf("send client message to server: %w", err)
+			return fmt.Errorf("send client message to server: %w", serverError(err))
 		}
 	}
+}
+
+// serverError adds ErrServerClosed to an error of a closed connection. A server that crashes with an
+// unread message resets the connection, or ends it in the middle of a message.
+func serverError(err error) error {
+	for _, closed := range []error{io.EOF, io.ErrUnexpectedEOF, syscall.ECONNRESET, syscall.EPIPE} {
+		if errors.Is(err, closed) {
+			return fmt.Errorf("%w: %w", ErrServerClosed, err)
+		}
+	}
+	return err
 }
 
 // messageID returns the ID of a message, or nil for a notification or invalid JSON.

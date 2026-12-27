@@ -4,7 +4,8 @@
 //
 // In the --system-path folder, it adds one line to `starts` for each start, writes its environment to
 // `env`, and adds each initialize request as one line to `initializes`. With FAKE_SERVER_SILENT set,
-// it never listens. With FAKE_SERVER_WATCHER_FAILURE set, it prints the file watcher failure of
+// it never listens. With FAKE_SERVER_SLOW_STOP set, it closes its connections at SIGTERM and ends 1 s
+// later. With FAKE_SERVER_WATCHER_FAILURE set, it prints the file watcher failure of
 // kotlin-lsp to stdout before each initialize response. The response has the index folder
 // `workspaces/<name of the root>` in the --system-path folder, unless FAKE_SERVER_NO_INDEX is set.
 package main
@@ -12,13 +13,17 @@ package main
 import (
 	"bufio"
 	"encoding/json"
+	"errors"
 	"flag"
 	"fmt"
 	"log"
 	"net"
 	"os"
+	"os/signal"
 	"path/filepath"
 	"strings"
+	"sync"
+	"syscall"
 	"time"
 
 	"github.com/AlexKrupa/kotlin-lsp-android/internal/lsp"
@@ -51,8 +56,14 @@ func main() {
 	if err := os.WriteFile(*portFile, []byte(content), 0o644); err != nil {
 		log.Fatal(err)
 	}
+	if os.Getenv("FAKE_SERVER_SLOW_STOP") != "" {
+		go stopSlowly(listener)
+	}
 	for {
 		conn, err := listener.Accept()
+		if errors.Is(err, net.ErrClosed) {
+			select {}
+		}
 		if err != nil {
 			log.Fatal(err)
 		}
@@ -60,8 +71,30 @@ func main() {
 	}
 }
 
+func stopSlowly(listener net.Listener) {
+	stop := make(chan os.Signal, 1)
+	signal.Notify(stop, syscall.SIGTERM)
+	<-stop
+	listener.Close()
+	connectionsLock.Lock()
+	for _, conn := range connections {
+		conn.Close()
+	}
+	connectionsLock.Unlock()
+	time.Sleep(time.Second)
+	os.Exit(0)
+}
+
+var (
+	connectionsLock sync.Mutex
+	connections     []net.Conn
+)
+
 func echo(conn net.Conn, systemPath string) {
 	defer conn.Close()
+	connectionsLock.Lock()
+	connections = append(connections, conn)
+	connectionsLock.Unlock()
 	reader := bufio.NewReader(conn)
 	for {
 		body, err := lsp.ReadMessage(reader)

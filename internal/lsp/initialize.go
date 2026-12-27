@@ -15,15 +15,23 @@ type Project struct {
 	Type string `json:"type"`
 	Path string `json:"path"`
 	// Env adds variables to the environment of the import. A changed value starts an import.
-	Env map[string]string `json:"env,omitempty"`
-	// JavaHome is the JDK that runs Gradle.
-	JavaHome string `json:"java-home,omitempty"`
+	Env      map[string]string `json:"env,omitempty"`
+	JavaHome string            `json:"java-home,omitempty"`
 }
 
-// RewriteInitialize adds the projects to an initialize request and sets its root fields to root.
+// Workspace is what the binary adds to the initialize request of a client.
+type Workspace struct {
+	Root     string
+	Projects []Project
+	// IndexSource is the root of another workspace, or "". kotlin-lsp starts with a copy of its index
+	// if Root has no index.
+	IndexSource string
+}
+
+// RewriteInitialize adds the projects to an initialize request and sets its root fields to the root.
 // kotlin-lsp picks the index folder from the exact text of rootPath, rootUri, and the
 // workspaceFolders URIs. With the same text, all clients of a root share one index.
-func RewriteInitialize(body []byte, root string, projects []Project) ([]byte, error) {
+func RewriteInitialize(body []byte, workspace Workspace) ([]byte, error) {
 	var message map[string]json.RawMessage
 	if err := json.Unmarshal(body, &message); err != nil {
 		return nil, fmt.Errorf("decode LSP message: %w", err)
@@ -37,14 +45,14 @@ func RewriteInitialize(body []byte, root string, projects []Project) ([]byte, er
 	if err != nil {
 		return nil, err
 	}
-	uri := (&url.URL{Scheme: "file", Path: root}).String()
+	uri := FileURI(workspace.Root)
 	for name, value := range map[string]any{
-		"rootPath":         root,
+		"rootPath":         workspace.Root,
 		"rootUri":          uri,
-		"workspaceFolders": []map[string]string{{"uri": uri, "name": filepath.Base(root)}},
+		"workspaceFolders": []map[string]string{{"uri": uri, "name": filepath.Base(workspace.Root)}},
 	} {
 		if params[name], err = json.Marshal(value); err != nil {
-			return nil, fmt.Errorf("encode %s for %s: %w", name, root, err)
+			return nil, fmt.Errorf("encode %s for %s: %w", name, workspace.Root, err)
 		}
 	}
 	options, err := decodeObject(params["initializationOptions"], "initializationOptions")
@@ -57,7 +65,7 @@ func RewriteInitialize(body []byte, root string, projects []Project) ([]byte, er
 			return nil, fmt.Errorf("decode initializationOptions.projects: %w", err)
 		}
 	}
-	for _, project := range projects {
+	for _, project := range workspace.Projects {
 		encoded, err := json.Marshal(project)
 		if err != nil {
 			return nil, fmt.Errorf("encode project %+v: %w", project, err)
@@ -68,6 +76,11 @@ func RewriteInitialize(body []byte, root string, projects []Project) ([]byte, er
 	if options["projects"], err = json.Marshal(existing); err != nil {
 		return nil, fmt.Errorf("encode projects: %w", err)
 	}
+	if workspace.IndexSource != "" {
+		if options["fromWorkspace"], err = json.Marshal(FileURI(workspace.IndexSource)); err != nil {
+			return nil, fmt.Errorf("encode fromWorkspace %s: %w", workspace.IndexSource, err)
+		}
+	}
 	if params["initializationOptions"], err = json.Marshal(options); err != nil {
 		return nil, fmt.Errorf("encode initializationOptions: %w", err)
 	}
@@ -77,7 +90,7 @@ func RewriteInitialize(body []byte, root string, projects []Project) ([]byte, er
 	return json.Marshal(message)
 }
 
-func InitializeRequest(id int, root string, projects []Project) ([]byte, error) {
+func InitializeRequest(id int, workspace Workspace) ([]byte, error) {
 	body, err := json.Marshal(map[string]any{
 		"jsonrpc": "2.0",
 		"id":      id,
@@ -88,15 +101,14 @@ func InitializeRequest(id int, root string, projects []Project) ([]byte, error) 
 		},
 	})
 	if err != nil {
-		return nil, fmt.Errorf("encode initialize for %s: %w", root, err)
+		return nil, fmt.Errorf("encode initialize for %s: %w", workspace.Root, err)
 	}
-	return RewriteInitialize(body, root, projects)
+	return RewriteInitialize(body, workspace)
 }
 
 // kotlin-lsp adds this suffix to the index folder in its initialize response.
 const indexDirSuffix = "/index/kotlin-server"
 
-// IndexDir returns the index folder of the workspace from the initialize response of kotlin-lsp.
 func IndexDir(response []byte) (string, bool) {
 	var message struct {
 		Result struct {
@@ -111,6 +123,10 @@ func IndexDir(response []byte) (string, bool) {
 		return "", false
 	}
 	return strings.CutSuffix(message.Result.Capabilities.Experimental.IndexDir, indexDirSuffix)
+}
+
+func FileURI(path string) string {
+	return (&url.URL{Scheme: "file", Path: path}).String()
 }
 
 func decodeObject(raw json.RawMessage, name string) (map[string]json.RawMessage, error) {

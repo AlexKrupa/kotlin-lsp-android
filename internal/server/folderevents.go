@@ -42,7 +42,6 @@ func (events *folderEvents) watch(dir string, onChange func()) error {
 	return nil
 }
 
-// wait handles the changes until the deadline.
 func (events *folderEvents) wait(deadline time.Time) error {
 	received := make([]syscall.Kevent_t, 8)
 	for {

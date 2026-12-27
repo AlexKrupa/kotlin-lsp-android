@@ -39,7 +39,7 @@ func projectsOf(t *testing.T, options map[string]json.RawMessage) []Project {
 func TestRewriteInitializeAddsProjects(t *testing.T) {
 	body := []byte(`{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"processId":1}}`)
 
-	rewritten, err := RewriteInitialize(body, "/root", twoProjects)
+	rewritten, err := RewriteInitialize(body, Workspace{Root: "/root", Projects: twoProjects})
 
 	if err != nil {
 		t.Fatalf("RewriteInitialize returned error: %v", err)
@@ -52,7 +52,7 @@ func TestRewriteInitializeAddsProjects(t *testing.T) {
 
 // A changed text of the settings starts an import.
 func TestRewriteInitializeWritesSettingsInOneForm(t *testing.T) {
-	rewritten, err := RewriteInitialize([]byte(`{"id":1,"method":"initialize","params":{}}`), "/root", twoProjects[:1])
+	rewritten, err := RewriteInitialize([]byte(`{"id":1,"method":"initialize","params":{}}`), Workspace{Root: "/root", Projects: twoProjects[:1]})
 
 	if err != nil {
 		t.Fatalf("RewriteInitialize returned error: %v", err)
@@ -60,6 +60,21 @@ func TestRewriteInitializeWritesSettingsInOneForm(t *testing.T) {
 	want := `[{"type":"gradle","path":"file:///root","env":{"OUTPUT":"/cache","VARIANT":"debug"},"java-home":"/zulu-21"}]`
 	if got := string(optionsOf(t, rewritten)["projects"]); got != want {
 		t.Fatalf("projects = %s, want %s", got, want)
+	}
+}
+
+func TestRewriteInitializeAddsIndexSource(t *testing.T) {
+	for source, want := range map[string]string{"": "", "/main root": `"file:///main%20root"`} {
+		body := []byte(`{"id":1,"method":"initialize","params":{}}`)
+
+		rewritten, err := RewriteInitialize(body, Workspace{Root: "/root", IndexSource: source})
+
+		if err != nil {
+			t.Fatalf("RewriteInitialize returned error: %v", err)
+		}
+		if got := string(optionsOf(t, rewritten)["fromWorkspace"]); got != want {
+			t.Errorf("fromWorkspace = %s with the index source %q, want %s", got, source, want)
+		}
 	}
 }
 
@@ -80,7 +95,7 @@ func TestRewriteInitializeKeepsClientOptions(t *testing.T) {
 	body := []byte(`{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"initializationOptions":` +
 		`{"defaultSdk":"x","projects":[{"type":"maven","path":"file:///m"}]}}}`)
 
-	rewritten, err := RewriteInitialize(body, "/root", twoProjects)
+	rewritten, err := RewriteInitialize(body, Workspace{Root: "/root", Projects: twoProjects})
 
 	if err != nil {
 		t.Fatalf("RewriteInitialize returned error: %v", err)
@@ -99,7 +114,7 @@ func TestRewriteInitializeKeepsClientOptions(t *testing.T) {
 func TestRewriteInitializeKeepsOtherMessages(t *testing.T) {
 	body := []byte(`{"jsonrpc":"2.0","method":"textDocument/didOpen","params":{"textDocument":{"uri":"file:///a.kt"}}}`)
 
-	rewritten, err := RewriteInitialize(body, "/root", twoProjects)
+	rewritten, err := RewriteInitialize(body, Workspace{Root: "/root", Projects: twoProjects})
 
 	if err != nil {
 		t.Fatalf("RewriteInitialize returned error: %v", err)
@@ -112,7 +127,7 @@ func TestRewriteInitializeKeepsOtherMessages(t *testing.T) {
 func TestRewriteInitializeKeepsUnknownFields(t *testing.T) {
 	body := []byte(`{"jsonrpc":"2.0","id":1,"method":"initialize","extra":true,"params":{"x":{"y":1}}}`)
 
-	rewritten, err := RewriteInitialize(body, "/root", twoProjects)
+	rewritten, err := RewriteInitialize(body, Workspace{Root: "/root", Projects: twoProjects})
 
 	if err != nil {
 		t.Fatalf("RewriteInitialize returned error: %v", err)
@@ -135,7 +150,7 @@ func TestRewriteInitializeSetsTheRootOfTheProxy(t *testing.T) {
 	} {
 		body := []byte(`{"jsonrpc":"2.0","id":1,"method":"initialize","params":` + params + `}`)
 
-		rewritten, err := RewriteInitialize(body, "/root", twoProjects)
+		rewritten, err := RewriteInitialize(body, Workspace{Root: "/root", Projects: twoProjects})
 
 		if err != nil {
 			t.Fatalf("RewriteInitialize(%s) returned error: %v", params, err)
@@ -155,7 +170,10 @@ func TestRewriteInitializeSetsTheRootOfTheProxy(t *testing.T) {
 }
 
 func TestInitializeRequestAddsProjects(t *testing.T) {
-	body, err := InitializeRequest(1, "/src/app", []Project{{Type: "jsonFile", Path: "file:///cache/workspace.json"}})
+	body, err := InitializeRequest(1, Workspace{
+		Root:     "/src/app",
+		Projects: []Project{{Type: "jsonFile", Path: "file:///cache/workspace.json"}},
+	})
 
 	if err != nil {
 		t.Fatalf("InitializeRequest returned error: %v", err)

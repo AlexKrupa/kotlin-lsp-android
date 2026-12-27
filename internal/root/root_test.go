@@ -2,6 +2,7 @@ package root
 
 import (
 	"os"
+	"os/exec"
 	"path/filepath"
 	"regexp"
 	"strings"
@@ -136,5 +137,48 @@ func TestCacheRootDefaultsToHomeCache(t *testing.T) {
 
 	if got, want := CacheRoot(), "/home/x/.cache/kotlin-lsp"; got != want {
 		t.Fatalf("CacheRoot = %q, want %q", got, want)
+	}
+}
+
+func git(t *testing.T, dir string, args ...string) {
+	t.Helper()
+	config := []string{"-C", dir, "-c", "user.name=test", "-c", "user.email=test@example.com", "-c", "protocol.file.allow=always"}
+	if output, err := exec.Command("git", append(config, args...)...).CombinedOutput(); err != nil {
+		t.Fatalf("git %v: %v\n%s", args, err, output)
+	}
+}
+
+func TestSharedServerDirIsOneFolderForEachGitRepo(t *testing.T) {
+	t.Setenv("KOTLIN_LSP_CACHE", t.TempDir())
+	// The user configuration can start an fsmonitor daemon for each repo.
+	t.Setenv("GIT_CONFIG_GLOBAL", os.DevNull)
+	t.Setenv("GIT_CONFIG_NOSYSTEM", "1")
+	base := t.TempDir()
+	library, main, linked := filepath.Join(base, "library"), filepath.Join(base, "main"), filepath.Join(base, "linked")
+	for _, repo := range []string{library, main} {
+		touch(t, filepath.Join(repo, "android", "settings.gradle.kts"))
+		git(t, repo, "init", "-q")
+		git(t, repo, "add", "-A")
+		git(t, repo, "commit", "-q", "-m", "init")
+	}
+	git(t, main, "submodule", "--quiet", "add", library, "sub")
+	git(t, main, "worktree", "add", "-q", linked)
+	outside := filepath.Join(base, "outside")
+	touch(t, filepath.Join(outside, "settings.gradle.kts"))
+
+	shared := SharedServerDir(main)
+
+	for _, same := range []string{filepath.Join(main, "android"), linked, filepath.Join(linked, "android")} {
+		if got := SharedServerDir(same); got != shared {
+			t.Errorf("server of %s = %s, want %s of the main worktree", same, got, shared)
+		}
+	}
+	for _, other := range []string{filepath.Join(main, "sub"), library, outside} {
+		if got := SharedServerDir(other); got == shared {
+			t.Errorf("server of %s = %s, want another one than the main worktree", other, got)
+		}
+	}
+	if got := SharedServerDir(outside); got != ServerDir(outside) {
+		t.Errorf("server of a root outside git = %s, want its own server %s", got, ServerDir(outside))
 	}
 }

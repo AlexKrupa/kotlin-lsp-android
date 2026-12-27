@@ -1,4 +1,4 @@
-// Package properties reads the optional file of a root with the settings of its server.
+// Package properties reads the optional file of a root with its settings.
 package properties
 
 import (
@@ -15,6 +15,8 @@ import (
 const FileName = ".kotlin-lsp.properties"
 
 type Properties struct {
+	// SharedServer means that the root uses one server with the other roots of its git repo.
+	SharedServer bool
 	// Heap is the maximum heap size of the server in the format of -Xmx, for example 6g.
 	Heap string
 	// JavaHome is the JDK of Gradle: the java-home key, or else the JAVA_HOME variable. Without
@@ -29,7 +31,7 @@ const defaultIdleStop = time.Hour
 var heapPattern = regexp.MustCompile(`^[0-9]+[kKmMgG]?$`)
 
 func Read(root string) (Properties, error) {
-	read := Properties{JavaHome: os.Getenv("JAVA_HOME"), IdleStop: defaultIdleStop}
+	read := Properties{SharedServer: true, JavaHome: os.Getenv("JAVA_HOME"), IdleStop: defaultIdleStop}
 	path := filepath.Join(root, FileName)
 	content, err := os.ReadFile(path)
 	if errors.Is(err, fs.ErrNotExist) {
@@ -50,6 +52,11 @@ func Read(root string) (Properties, error) {
 			return Properties{}, fmt.Errorf("%s:%d: %q has no =", path, lineIndex+1, key)
 		}
 		switch key {
+		case "shared-server":
+			if value != "true" && value != "false" {
+				return Properties{}, fmt.Errorf("%s:%d: shared-server %q is not true or false", path, lineIndex+1, value)
+			}
+			read.SharedServer = value == "true"
 		case "heap":
 			if !heapPattern.MatchString(value) {
 				return Properties{}, fmt.Errorf("%s:%d: heap %q is not a size like 6g or 4096m", path, lineIndex+1, value)
@@ -68,7 +75,7 @@ func Read(root string) (Properties, error) {
 			}
 			read.IdleStop = idleStop
 		default:
-			return Properties{}, fmt.Errorf("%s:%d: unknown key %q, the known keys are heap, java-home, and idle-stop", path, lineIndex+1, key)
+			return Properties{}, fmt.Errorf("%s:%d: unknown key %q, the known keys are shared-server, heap, java-home, and idle-stop", path, lineIndex+1, key)
 		}
 	}
 	return read, nil

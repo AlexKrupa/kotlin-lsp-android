@@ -6,8 +6,10 @@ import (
 	"encoding/hex"
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
+	"strings"
 )
 
 var settingsMarkers = []string{"settings.gradle.kts", "settings.gradle"}
@@ -72,15 +74,24 @@ func CacheRoot() string {
 	return filepath.Join(home, ".cache", "kotlin-lsp")
 }
 
-// CacheDir returns the folder of a Gradle root.
 func CacheDir(root string) string {
 	return filepath.Join(CacheRoot(), key(root))
 }
 
-// ServersName is the folder of the server folders in the cache root.
 const ServersName = "servers"
 
-// ServerDir returns the folder of the server that the worktrees with the same path share.
+// ServerDir returns the folder of a server. path is the Gradle root for a server of one root, or the
+// git common folder for a shared server.
 func ServerDir(path string) string {
 	return filepath.Join(CacheRoot(), ServersName, key(path))
+}
+
+// SharedServerDir returns the folder of the server that all Gradle roots of a git repo use, with its
+// linked worktrees. A submodule is a repo of its own. Outside git, it is the ServerDir of the root.
+func SharedServerDir(root string) string {
+	output, err := exec.Command("git", "-C", root, "rev-parse", "--path-format=absolute", "--git-common-dir").Output()
+	if err != nil {
+		return ServerDir(root)
+	}
+	return ServerDir(strings.TrimSuffix(string(output), "\n"))
 }

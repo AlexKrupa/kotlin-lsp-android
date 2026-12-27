@@ -30,14 +30,12 @@ func Worktree(cacheDir, javaHome string) map[string]string {
 	return values
 }
 
-// Gradle gives the environment of a separate Gradle run of one worktree.
 func Gradle(cacheDir, javaHome string) []string {
 	values := importValues()
 	maps.Copy(values, Worktree(cacheDir, javaHome))
 	return inherit(values)
 }
 
-// Server gives the environment of the server, whose imports run the init script at scriptPath.
 func Server(scriptPath, heap string) []string {
 	options := []string{"-Dcom.jetbrains.ls.imports.gradle.init.scripts=" + scriptPath}
 	if heap != "" {

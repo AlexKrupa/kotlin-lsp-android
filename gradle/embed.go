@@ -1,7 +1,6 @@
 package initscript
 
 import (
-	"bytes"
 	_ "embed"
 	"errors"
 	"fmt"
@@ -24,14 +23,14 @@ var script []byte
 var client []byte
 
 // Write keeps a file with the same content, so that Gradle sees no new modification time.
-func Write(cacheDir string) (string, error) {
-	return writeEmbedded(cacheDir, fileName, script, "init script")
+func Write(dir string) (string, error) {
+	return writeEmbedded(dir, fileName, script, "init script")
 }
 
 // Restore writes the init script only when it is missing.
-func Restore(cacheDir string) error {
-	if _, err := os.Stat(filepath.Join(cacheDir, fileName)); errors.Is(err, fs.ErrNotExist) {
-		_, err := Write(cacheDir)
+func Restore(dir string) error {
+	if _, err := os.Stat(filepath.Join(dir, fileName)); errors.Is(err, fs.ErrNotExist) {
+		_, err := Write(dir)
 		return err
 	}
 	return nil
@@ -43,16 +42,13 @@ func WriteClient(cacheDir string) (string, error) {
 	return writeEmbedded(cacheDir, clientFileName, client, "script model client")
 }
 
-func writeEmbedded(cacheDir, name string, content []byte, description string) (string, error) {
-	path := filepath.Join(cacheDir, name)
-	if existing, err := os.ReadFile(path); err == nil && bytes.Equal(existing, content) {
-		return path, nil
-	}
-	if err := os.MkdirAll(cacheDir, 0o755); err != nil {
-		return "", fmt.Errorf("create cache folder %s: %w", cacheDir, err)
+func writeEmbedded(dir, name string, content []byte, description string) (string, error) {
+	path := filepath.Join(dir, name)
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return "", fmt.Errorf("create folder %s: %w", dir, err)
 	}
 	// Gradle can read the file at the same time.
-	if err := atomicfile.Write(path, content); err != nil {
+	if err := atomicfile.WriteChanged(path, content); err != nil {
 		return "", fmt.Errorf("write %s: %w", description, err)
 	}
 	return path, nil

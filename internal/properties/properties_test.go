@@ -30,6 +30,16 @@ func TestReadGivesHeap(t *testing.T) {
 	}
 }
 
+func TestReadGivesSharedServer(t *testing.T) {
+	for content, want := range map[string]bool{"heap=6g\n": true, "shared-server=true\n": true, "shared-server = false\n": false} {
+		read, err := Read(writeProperties(t, content))
+
+		if err != nil || read.SharedServer != want {
+			t.Errorf("Read(%q) = %+v, %v, want the shared server %v", content, read, err, want)
+		}
+	}
+}
+
 func fakeJavaHome(t *testing.T) string {
 	t.Helper()
 	javaHome := t.TempDir()
@@ -81,8 +91,8 @@ func TestReadGivesDefaultsWithoutFile(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Read returned error: %v", err)
 	}
-	if read != (Properties{IdleStop: time.Hour}) {
-		t.Fatalf("properties = %+v, want only the default idle stop", read)
+	if read != (Properties{SharedServer: true, IdleStop: time.Hour}) {
+		t.Fatalf("properties = %+v, want only a shared server and the default idle stop", read)
 	}
 }
 
@@ -93,6 +103,7 @@ func TestReadRejectsInvalidFiles(t *testing.T) {
 		"heap\n":                   `"heap"`,
 		"heap=\n":                  `""`,
 		"java-home=/missing/jdk\n": `"/missing/jdk"`,
+		"shared-server=no\n":       `"no"`,
 	} {
 		root := writeProperties(t, content)
 

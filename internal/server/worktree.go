@@ -1,6 +1,7 @@
 package server
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net"
@@ -11,6 +12,7 @@ import (
 	"syscall"
 
 	"github.com/AlexKrupa/kotlin-lsp-android/internal/atomicfile"
+	"github.com/AlexKrupa/kotlin-lsp-android/internal/environment"
 	"github.com/AlexKrupa/kotlin-lsp-android/internal/lockfile"
 	"github.com/AlexKrupa/kotlin-lsp-android/internal/lsp"
 	"github.com/AlexKrupa/kotlin-lsp-android/internal/properties"
@@ -23,12 +25,20 @@ const (
 	rootFileName = "root"
 	// The key and the process ID of the server that the last client connected to.
 	serverFileName = "server"
+	// The key and the process ID of the last server that opened the index only to copy it for another
+	// worktree.
+	copyServerFileName = "copy-server"
+	// The settings that the last client sent to the server.
+	settingsFileName = "settings"
 	// The index folder of kotlin-lsp for the root.
 	indexFileName = "index"
 )
 
+// Java takes the heap only when it needs it. The 2 GB of Homebrew are for the code of one worktree.
+const sharedHeap = "4g"
+
 // Worktree is the locked cache folder of a Gradle root. While it is open, no other process runs
-// Gradle for the root, changes its variant, or connects a client of the root.
+// the separate Gradle tasks for the root, changes its variant, or connects a client of the root.
 type Worktree struct {
 	Root     string
 	CacheDir string
@@ -41,7 +51,7 @@ func OpenWorktree(rootPath string) (*Worktree, error) {
 	if err := os.MkdirAll(cacheDir, 0o755); err != nil {
 		return nil, fmt.Errorf("create cache folder %s: %w", cacheDir, err)
 	}
-	lock, err := lockFolder(cacheDir)
+	lock, err := lockFolder(cacheDir, syscall.LOCK_EX)
 	if err != nil {
 		return nil, err
 	}
@@ -57,8 +67,36 @@ func (worktree *Worktree) Close() error {
 	return worktree.lock.Close()
 }
 
-func (worktree *Worktree) serverDir() string {
-	return root.ServerDir(worktree.Root)
+// pickServer returns the folder of the server for the next client of the root. It keeps a running
+// server that opened the index of the root, also after a change of `shared-server`. Thus two servers
+// never open the same index.
+func pickServer(rootPath string, read properties.Properties) string {
+	if serverDir, found := indexServer(root.CacheDir(rootPath)); found {
+		return serverDir
+	}
+	if read.SharedServer {
+		return root.SharedServerDir(rootPath)
+	}
+	return root.ServerDir(rootPath)
+}
+
+// lockServer locks the server that pickServer gives while the lock is held. A server can stop during
+// the wait for its lock.
+func (worktree *Worktree) lockServer(read properties.Properties) (serverDir string, lock *os.File, err error) {
+	for {
+		serverDir = pickServer(worktree.Root, read)
+		if err := os.MkdirAll(serverDir, 0o755); err != nil {
+			return "", nil, fmt.Errorf("create server folder %s: %w", serverDir, err)
+		}
+		lock, err := lockFolder(serverDir, syscall.LOCK_EX)
+		if err != nil {
+			return "", nil, err
+		}
+		if pickServer(worktree.Root, read) == serverDir {
+			return serverDir, lock, nil
+		}
+		lock.Close()
+	}
 }
 
 // Connect connects a client to the server of the worktree. If the server does not run, Connect
@@ -78,78 +116,148 @@ func (worktree *Worktree) Connect(read properties.Properties) (*Client, error) {
 }
 
 func (worktree *Worktree) connect(read properties.Properties) (*Client, error) {
-	serverDir := worktree.serverDir()
-	if err := os.MkdirAll(serverDir, 0o755); err != nil {
-		return nil, fmt.Errorf("create server folder %s: %w", serverDir, err)
-	}
 	// Clients that start at the same time share one server. The watch process cannot stop the server
-	// before the client has its lock.
-	lock, err := lockFolder(serverDir)
+	// before the client has its locks.
+	serverDir, lock, err := worktree.lockServer(read)
 	if err != nil {
 		return nil, err
 	}
 	defer lock.Close()
 	conn, err := connect(serverDir)
 	if err != nil {
+		// A server that does not listen can still have an index open, for example during its stop.
+		if _, err := stop(serverDir); err != nil {
+			return nil, err
+		}
+		shared := serverDir != root.ServerDir(worktree.Root)
+		if shared && read.Heap == "" && !strings.Contains(os.Getenv("IJ_JAVA_OPTIONS"), "-Xmx") {
+			read.Heap = sharedHeap
+		}
 		conn, err = start(serverDir, read)
 	}
 	if err != nil {
 		return nil, err
 	}
-	clients, err := worktree.join(serverDir)
+	settings, err := json.Marshal(environment.Worktree(worktree.CacheDir, read.JavaHome))
 	if err != nil {
-		conn.Close()
-		return nil, err
+		return nil, errors.Join(err, conn.Close())
 	}
-	return &Client{Conn: conn, cacheDir: worktree.CacheDir, serverDir: serverDir, clients: clients}, nil
-}
-
-func (worktree *Worktree) join(serverDir string) (clients *os.File, err error) {
-	pid, err := readPID(serverDir)
-	if err != nil {
-		return nil, err
+	client := &Client{Conn: conn, cacheDir: worktree.CacheDir, serverDir: serverDir, settings: string(settings)}
+	if err := client.join(); err != nil {
+		return nil, errors.Join(err, client.Close())
 	}
-	if err := writeRecord(worktree.CacheDir, serverFileName, fmt.Sprintf("%s %d", filepath.Base(serverDir), pid)); err != nil {
-		return nil, err
-	}
-	return lockClients(serverDir, syscall.LOCK_SH)
+	return client, nil
 }
 
 // StopServer stops the server of the worktree if it runs.
-func (worktree *Worktree) StopServer() error {
-	return stop(worktree.serverDir())
+func (worktree *Worktree) StopServer(read properties.Properties) error {
+	_, err := stop(pickServer(worktree.Root, read))
+	return err
 }
 
-// Client is a connection to a server. It holds a shared lock on the clients file of the server until
-// it closes or the process ends, so that Watch sees each connected client.
+// Client is a connection to a server. It holds a shared lock on the clients files of the server and of
+// the worktree until it closes or the process ends, so that Watch sees each connected client.
 type Client struct {
 	net.Conn
-	cacheDir  string
-	serverDir string
-	clients   *os.File
-	starts    *os.File
+	cacheDir        string
+	serverDir       string
+	pid             int
+	settings        string
+	serverClients   *os.File
+	worktreeClients *os.File
+	starts          *os.File
 }
 
-// Initialized takes the initialize response of the server. It returns an error if the server cannot
-// watch files.
+func (client *Client) join() error {
+	var err error
+	if client.pid, err = readPID(client.serverDir); err != nil {
+		return err
+	}
+	if err := client.recordServer(client.cacheDir, serverFileName); err != nil {
+		return err
+	}
+	if client.serverClients, err = lockClients(client.serverDir, syscall.LOCK_SH); err != nil {
+		return err
+	}
+	client.worktreeClients, err = lockClients(client.cacheDir, syscall.LOCK_SH)
+	return err
+}
+
+func (client *Client) recordServer(cacheDir, name string) error {
+	return writeRecord(cacheDir, name, fmt.Sprintf("%s %d", filepath.Base(client.serverDir), client.pid))
+}
+
+// Initialized takes the initialize response of the server. If the server cannot watch files,
+// Initialized stops it and returns an error.
 func (client *Client) Initialized(response []byte) error {
+	if err := client.recordResponse(response); err != nil {
+		return err
+	}
+	err := checkWatcher(client.serverDir)
+	if errors.Is(err, errCannotWatch) {
+		return errors.Join(err, client.stopServer())
+	}
+	return err
+}
+
+func (client *Client) recordResponse(response []byte) error {
+	if err := writeRecord(client.cacheDir, settingsFileName, client.settings); err != nil {
+		return err
+	}
 	indexDir, found := lsp.IndexDir(response)
 	if !found {
 		// The starts lock stays, so that no process removes the index as unused.
 		fmt.Fprintf(os.Stderr, "kotlin-lsp-android: no index folder in the initialize response: %.1000s\n", response)
-		return checkWatcher(client.serverDir)
+		return nil
 	}
 	if err := writeRecord(client.cacheDir, indexFileName, indexDir); err != nil {
 		return err
 	}
-	client.starts.Close()
-	return checkWatcher(client.serverDir)
+	return client.starts.Close()
+}
+
+// stopServer does not stop a newer server that another client started in the same folder.
+func (client *Client) stopServer() error {
+	lock, err := lockFolder(client.serverDir, syscall.LOCK_EX)
+	if err != nil {
+		return err
+	}
+	defer lock.Close()
+	if pid, err := readPID(client.serverDir); err != nil || pid != client.pid {
+		return err
+	}
+	_, err = stop(client.serverDir)
+	return err
+}
+
+// StartsImport reports whether the settings of the client are different from the settings of the last
+// client of the worktree. kotlin-lsp then starts an import. Call it before Initialized.
+func (client *Client) StartsImport() bool {
+	sent, err := os.ReadFile(filepath.Join(client.cacheDir, settingsFileName))
+	return err != nil || string(sent) != client.settings
 }
 
 func (client *Client) Close() error {
-	// Initialized can have closed it.
+	// Initialized can have closed it. A Close of a nil file does nothing.
 	client.starts.Close()
-	return errors.Join(client.Conn.Close(), client.clients.Close())
+	client.serverClients.Close()
+	client.worktreeClients.Close()
+	return client.Conn.Close()
+}
+
+// CanCopyIndex reports whether the server of the client can open the index of another root, because no
+// other server has it open. The next clients of that root then use the server of the client.
+func (client *Client) CanCopyIndex(rootPath string) bool {
+	cacheDir := root.CacheDir(rootPath)
+	read, err := properties.Read(rootPath)
+	if err != nil || legacyRuns(cacheDir) || pickServer(rootPath, read) != client.serverDir {
+		return false
+	}
+	if err := client.recordServer(cacheDir, copyServerFileName); err != nil {
+		fmt.Fprintf(os.Stderr, "kotlin-lsp-android: no copy of the index of %s: %v\n", rootPath, err)
+		return false
+	}
+	return true
 }
 
 // StartWatch starts Watch for the server in a background process that outlives the client.
@@ -159,12 +267,25 @@ func (client *Client) StartWatch() error {
 
 // Opened reports whether a client of the worktree connected to the server that runs now.
 func Opened(cacheDir string) bool {
-	serverDir, pid, found := recordedServer(cacheDir)
-	return found && runningPID(serverDir, pidFileName) == pid
+	_, found := runningServer(cacheDir, serverFileName)
+	return found
 }
 
-func recordedServer(cacheDir string) (serverDir string, pid int, found bool) {
-	content, err := os.ReadFile(filepath.Join(cacheDir, serverFileName))
+// indexServer returns the running server that opened the index of the worktree.
+func indexServer(cacheDir string) (serverDir string, found bool) {
+	if serverDir, found := runningServer(cacheDir, serverFileName); found {
+		return serverDir, true
+	}
+	return runningServer(cacheDir, copyServerFileName)
+}
+
+func runningServer(cacheDir, name string) (serverDir string, found bool) {
+	serverDir, pid, found := recordedServer(cacheDir, name)
+	return serverDir, found && runningPID(serverDir, pidFileName) == pid
+}
+
+func recordedServer(cacheDir, name string) (serverDir string, pid int, found bool) {
+	content, err := os.ReadFile(filepath.Join(cacheDir, name))
 	if err != nil {
 		return "", 0, false
 	}
@@ -176,7 +297,6 @@ func recordedServer(cacheDir string) (serverDir string, pid int, found bool) {
 	return filepath.Join(filepath.Dir(cacheDir), root.ServersName, key), pid, true
 }
 
-// RecordedIndexDir returns the index folder of the worktree.
 func RecordedIndexDir(cacheDir string) (string, bool) {
 	content, err := os.ReadFile(filepath.Join(cacheDir, indexFileName))
 	if err != nil || len(content) == 0 {
@@ -191,29 +311,24 @@ func worktreesOf(serverDir string) []string {
 	var result []string
 	for _, path := range cacheDirs {
 		cacheDir := filepath.Dir(path)
-		if recorded, _, found := recordedServer(cacheDir); found && recorded == serverDir {
+		if recorded, _, found := recordedServer(cacheDir, serverFileName); found && recorded == serverDir {
 			result = append(result, cacheDir)
 		}
 	}
 	return result
 }
 
-// writeRecord keeps a file with the same content, so that a client start writes no file.
 func writeRecord(cacheDir, name, content string) error {
-	path := filepath.Join(cacheDir, name)
-	if existing, err := os.ReadFile(path); err == nil && string(existing) == content {
-		return nil
-	}
-	return atomicfile.Write(path, []byte(content))
+	return atomicfile.WriteChanged(filepath.Join(cacheDir, name), []byte(content))
 }
 
-// lockFolder waits for the lock of a worktree folder or of a server folder.
-func lockFolder(dir string) (*os.File, error) {
-	return lockfile.Lock(filepath.Join(dir, "lock"), syscall.LOCK_EX)
+func lockFolder(dir string, how int) (*os.File, error) {
+	return lockfile.Lock(filepath.Join(dir, "lock"), how)
 }
 
-func lockClients(serverDir string, how int) (*os.File, error) {
-	return lockfile.Lock(filepath.Join(serverDir, "clients"), how)
+// lockClients takes the lock that each client of a server or of a worktree holds shared.
+func lockClients(dir string, how int) (*os.File, error) {
+	return lockfile.Lock(filepath.Join(dir, "clients"), how)
 }
 
 // lockServerStarts is the lock between the clients and the removal of unused folders. Each client

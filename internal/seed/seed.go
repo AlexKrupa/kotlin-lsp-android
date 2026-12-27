@@ -42,6 +42,32 @@ func CopyCache(rootPath, cacheDir string) bool {
 	return true
 }
 
+// IndexSource returns the main root if the server of client can copy its index for a worktree with no
+// index, or "". The server keeps the main index open until the last client of the worktree
+// disconnects. kotlin-lsp never answers an initialize request that needs an index of another server.
+func IndexSource(rootPath, cacheDir string, client *server.Client) string {
+	if _, found := server.RecordedIndexDir(cacheDir); found {
+		return ""
+	}
+	mainRoot, mainCache, found := findMain(rootPath)
+	if !found {
+		return ""
+	}
+	if _, found := mainIndex(mainCache); !found || !client.CanCopyIndex(mainRoot) {
+		return ""
+	}
+	return mainRoot
+}
+
+func mainIndex(mainCache string) (indexDir string, found bool) {
+	indexDir, found = server.RecordedIndexDir(mainCache)
+	if !found {
+		return "", false
+	}
+	_, err := os.Stat(indexDir)
+	return indexDir, err == nil
+}
+
 // findMain returns the same subfolder of the main worktree as rootPath, if it is a different
 // worktree and has a complete cache.
 func findMain(rootPath string) (mainRoot, mainCache string, found bool) {

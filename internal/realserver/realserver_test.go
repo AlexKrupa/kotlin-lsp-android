@@ -14,6 +14,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -96,10 +97,7 @@ func TestRealServer(t *testing.T) {
 	for _, path := range []string{mainPath, mainTestPath, libPath} {
 		editor.open(t, path)
 	}
-	// The import of the server start can change the answers until this message.
-	editor.waitFor(t, "intellij/ready-for-test", func(message message) bool {
-		return message.Method == "intellij/ready-for-test"
-	})
+	editor.waitForReady(t)
 
 	t.Run("finds library sources", func(t *testing.T) {
 		assertContains(t, editor.definition(t, mainPath, "toUri()"), "-sources.jar!/androidx/core/net/Uri.kt")
@@ -144,11 +142,7 @@ func TestRealServer(t *testing.T) {
 		}
 	})
 	t.Run("keeps the Gradle output out of the log", func(t *testing.T) {
-		log, err := os.ReadFile(filepath.Join(root.ServerDir(project.root), "server.log"))
-		if err != nil {
-			t.Fatal(err)
-		}
-		if bytes.Contains(log, []byte("> Task :")) {
+		if bytes.Contains(project.serverLog(t), []byte("> Task :")) {
 			t.Error("server.log has the Gradle output of the import")
 		}
 	})
@@ -157,48 +151,128 @@ func TestRealServer(t *testing.T) {
 			t.Error("no jar of the server has the class FileWatcherException")
 		}
 	})
-	// An editor of the main worktree is connected, so its server has the main index open.
-	t.Run("copies the index of the main worktree into a linked worktree", func(t *testing.T) {
-		linked := project.addWorktree(t)
-		// Only the linked worktree has the function in this file.
-		linked.write(t, "app/src/prod/kotlin/com/example/app/Flavor.kt", "package com.example.app\n")
-		linked.write(t, "app/src/prod/kotlin/com/example/app/Moved.kt", "package com.example.app\n\nfun flavorName() = \"moved\"\n")
 
-		linked.warmUp(t)
+	linked := project.addWorktree(t, "linked")
+	appBuild := linked.read(t, "app/build.gradle.kts")
+	linked.write(t, "app/build.gradle.kts", strings.Replace(appBuild, "core-ktx:1.13.1", "core-ktx:1.15.0", 1))
+	// The function with no opt-in, at another line than in the main worktree.
+	linked.write(t, libPath, "package com.example.lib\n\nfun onlyInLinked() = 2\n\nfun guarded() = 1\n")
+	linked.moveFlavorName(t)
+	linked.commit(t, "Linked")
+	linked.warmUp(t)
+	linkedEditor := linked.connect(t)
+	for _, path := range []string{mainPath, mainTestPath, libPath} {
+		linkedEditor.open(t, path)
+	}
+	linkedEditor.waitForReady(t)
 
-		log, err := os.ReadFile(filepath.Join(root.ServerDir(linked.root), "server.log"))
-		check(t, err)
-		// A server with an empty index does not log this.
-		if want := "Workspace model restored from the database cache"; !bytes.Contains(log, []byte(want)) {
-			t.Errorf("server.log of the linked worktree has no text %q", want)
+	t.Run("shares the server with a linked worktree", func(t *testing.T) {
+		if own, shared := linked.serverRecord(t), project.serverRecord(t); own != shared {
+			t.Errorf("server of the linked worktree = %s, want %s", own, shared)
 		}
-		client := linked.connect(t)
-		client.open(t, mainPath)
-		assertContains(t, client.definition(t, mainPath, "flavorName"), linked.root+"/app/src/prod/kotlin/com/example/app/Moved.kt")
-		assertContains(t, client.definition(t, mainPath, "guarded()"), linked.root+"/"+libPath)
 	})
-	t.Run("ends its clients at a restart", func(t *testing.T) {
-		project.restart(t)
-		// The Neovim plugin reconnects only after this exit code.
-		if got := editor.waitForExit(); got != 3 {
-			t.Errorf("exit code = %d, want 3", got)
+	t.Run("copies the main index inside the server", func(t *testing.T) {
+		if want := "Forking the workspace"; !bytes.Contains(project.serverLog(t), []byte(want)) {
+			t.Errorf("server.log has no text %q", want)
+		}
+	})
+	t.Run("imports two worktrees at the same time", func(t *testing.T) {
+		// kotlin-lsp deletes the init script of the server at the end of each import.
+		for roundIndex := range 6 {
+			// A change of a build script can start two imports in a row.
+			time.Sleep(time.Second)
+			editor.skipMessages(t)
+			linkedEditor.skipMessages(t)
+			project.touch(t, "app/build.gradle.kts")
+			time.Sleep(time.Duration(roundIndex) * 400 * time.Millisecond)
+			linked.touch(t, "app/build.gradle.kts")
+			for _, client := range []*client{editor, linkedEditor} {
+				finished := client.waitForImport(t)
+				if lsp.ImportFailed(finished.body) {
+					t.Errorf("round %d: import of %s failed: %s", roundIndex, client.project.root, finished.body)
+				}
+			}
+		}
+		log := project.serverLog(t)
+		for _, text := range []string{"Invalid init script path", "The specified initialization script"} {
+			if bytes.Contains(log, []byte(text)) {
+				t.Errorf("server.log has the text %q", text)
+			}
+		}
+	})
+	t.Run("gives each worktree its own results", func(t *testing.T) {
+		assertContains(t, editor.definition(t, mainPath, "toUri()"), "/core-ktx-1.13.1-sources.jar!/")
+		assertContains(t, linkedEditor.definition(t, mainPath, "toUri()"), "/core-ktx-1.15.0-sources.jar!/")
+		assertContains(t, editor.definition(t, mainPath, "flavorName"), project.root+"/app/src/prod/kotlin/com/example/app/Flavor.kt")
+		assertContains(t, linkedEditor.definition(t, mainPath, "flavorName"), linked.root+"/app/src/prod/kotlin/com/example/app/Moved.kt")
+		assertContains(t, editor.definition(t, mainPath, "guarded()"), project.root+"/"+libPath)
+		assertContains(t, linkedEditor.definition(t, mainPath, "guarded()"), linked.root+"/"+libPath)
+		assertContains(t, editor.definition(t, mainTestPath, "R.string"), project.cacheDir+"/r-jars/")
+		assertContains(t, linkedEditor.definition(t, mainTestPath, "R.string"), linked.cacheDir+"/r-jars/")
+		assertContains(t, editor.diagnostics(t, mainPath), "OPT_IN_USAGE_ERROR")
+		if got := linkedEditor.diagnostics(t, mainPath); strings.Contains(got, "OPT_IN_USAGE_ERROR") {
+			t.Errorf("the linked worktree has the opt-in error of the main worktree: %s", got)
+		}
+		for _, search := range []struct {
+			client *client
+			found  bool
+		}{{editor, false}, {linkedEditor, true}} {
+			symbols := string(search.client.request(t, "workspace/symbol", map[string]any{"query": "onlyInLinked"}))
+			if strings.Contains(symbols, "Lib.kt") != search.found {
+				t.Errorf("symbols of onlyInLinked in %s = %s, want a symbol: %v", search.client.project.root, symbols, search.found)
+			}
+		}
+	})
+	// The shared server has the main index open.
+	t.Run("clones the main index for a worktree with its own server", func(t *testing.T) {
+		own := project.addWorktree(t, "own")
+		own.write(t, ".kotlin-lsp.properties", "idle-stop=5m\nshared-server=false\n")
+		own.moveFlavorName(t)
+
+		own.warmUp(t)
+
+		if ownRecord, shared := own.serverRecord(t), project.serverRecord(t); ownRecord == shared {
+			t.Errorf("both worktrees use the server %s", shared)
+		}
+		// A server with an empty index does not log this.
+		if want := "Workspace model restored from the database cache"; !bytes.Contains(own.serverLog(t), []byte(want)) {
+			t.Errorf("server.log of the own server has no text %q", want)
+		}
+		client := own.connect(t)
+		client.open(t, mainPath)
+		assertContains(t, client.definition(t, mainPath, "flavorName"), own.root+"/app/src/prod/kotlin/com/example/app/Moved.kt")
+		assertContains(t, client.definition(t, mainPath, "guarded()"), own.root+"/"+libPath)
+	})
+	t.Run("ends the clients of all worktrees at a restart", func(t *testing.T) {
+		output := project.restart(t)
+		if !slices.ContainsFunc(strings.Split(output, "\n"), func(line string) bool {
+			return strings.Contains(line, project.root) && strings.Contains(line, linked.root)
+		}) {
+			t.Errorf("restart printed %q, want one line with both worktrees", output)
+		}
+		for _, client := range []*client{editor, linkedEditor} {
+			// The Neovim plugin reconnects only after this exit code.
+			if got := client.waitForExit(); got != 3 {
+				t.Errorf("exit code of a client of %s = %d, want 3", client.project.root, got)
+			}
 		}
 	})
 	t.Run("imports again after the fix of a failed import", func(t *testing.T) {
-		build, err := os.ReadFile(filepath.Join(project.root, "app", "build.gradle.kts"))
-		check(t, err)
+		linkedEditor := linked.connect(t)
+		linkedEditor.open(t, mainPath)
+		build := project.read(t, "app/build.gradle.kts")
 		project.write(t, "app/build.gradle.kts", `error("broken build")`)
 		editor := project.connect(t)
 		editor.waitFor(t, "failed import", func(message message) bool { return lsp.ImportFailed(message.body) })
 		// The proxy compares the working tree with its state just after the failure.
 		time.Sleep(3 * time.Second)
+		assertContains(t, linkedEditor.definition(t, mainPath, "toUri()"), "/core-ktx-1.15.0-sources.jar!/")
 
-		project.write(t, "app/build.gradle.kts", string(build))
+		project.write(t, "app/build.gradle.kts", build)
 
-		editor.waitFor(t, "successful Gradle import after the fix", func(message message) bool {
-			return message.Method == "intellij/workspaceImportState" && !lsp.ImportFailed(message.body) &&
-				bytes.Contains(message.body, []byte(`"gradle"`))
-		})
+		if finished := editor.waitForImport(t); lsp.ImportFailed(finished.body) {
+			t.Fatalf("the import after the fix failed: %s", finished.body)
+		}
 		editor.open(t, mainPath)
 		assertContains(t, editor.definition(t, mainPath, "flavorName"), "/app/src/prod/")
 	})
@@ -230,16 +304,13 @@ func newProject(t *testing.T) project {
 	for path, content := range projectFiles {
 		project.write(t, path, content)
 	}
-	libBuild, err := os.ReadFile(filepath.Join(project.root, "lib", "build.gradle.kts"))
-	check(t, err)
-	project.write(t, "lib/build.gradle.kts", string(libBuild)+libOptIn)
+	project.write(t, "lib/build.gradle.kts", project.read(t, "lib/build.gradle.kts")+libOptIn)
 	// The import after a failed import waits for a change of the git working tree.
 	project.write(t, ".gitignore", ".gradle/\nbuild/\n.kotlin/\n")
 	// The watch process stops the server of an interrupted test.
 	project.write(t, ".kotlin-lsp.properties", "idle-stop=5m\n")
 	project.git(t, "init", "-q")
-	project.git(t, "add", "-A")
-	project.git(t, "-c", "user.name=test", "-c", "user.email=test@example.com", "-c", "commit.gpgsign=false", "commit", "-q", "-m", "Fixture")
+	project.commit(t, "Fixture")
 
 	// An existing folder prevents the download of the Gradle sources.
 	check(t, os.MkdirAll(filepath.Join(cacheRoot, "gradle-sources", "gradle-"+gradleVersion(t, project.root)), 0o755))
@@ -297,6 +368,50 @@ func (project project) write(t *testing.T, path, content string) {
 	check(t, os.WriteFile(target, []byte(content), 0o644))
 }
 
+func (project project) read(t *testing.T, path string) string {
+	t.Helper()
+	content, err := os.ReadFile(filepath.Join(project.root, path))
+	check(t, err)
+	return string(content)
+}
+
+// touch starts an import, because kotlin-lsp compares only the time and the size of a build script.
+func (project project) touch(t *testing.T, path string) {
+	t.Helper()
+	now := time.Now()
+	check(t, os.Chtimes(filepath.Join(project.root, path), now, now))
+}
+
+// moveFlavorName moves the function of the prod flavor into a file that the main worktree does not
+// have.
+func (project project) moveFlavorName(t *testing.T) {
+	t.Helper()
+	project.write(t, "app/src/prod/kotlin/com/example/app/Flavor.kt", "package com.example.app\n")
+	project.write(t, "app/src/prod/kotlin/com/example/app/Moved.kt", "package com.example.app\n\nfun flavorName() = \"moved\"\n")
+}
+
+func (project project) commit(t *testing.T, message string) {
+	t.Helper()
+	project.git(t, "add", "-A")
+	project.git(t, "-c", "user.name=test", "-c", "user.email=test@example.com", "-c", "commit.gpgsign=false", "commit", "-q", "-m", message)
+}
+
+// serverRecord returns the key and the process ID of the server of the last client.
+func (project project) serverRecord(t *testing.T) string {
+	t.Helper()
+	record, err := os.ReadFile(filepath.Join(project.cacheDir, "server"))
+	check(t, err)
+	return string(record)
+}
+
+func (project project) serverLog(t *testing.T) []byte {
+	t.Helper()
+	key, _, _ := strings.Cut(project.serverRecord(t), " ")
+	log, err := os.ReadFile(filepath.Join(root.CacheRoot(), root.ServersName, key, "server.log"))
+	check(t, err)
+	return log
+}
+
 func (project project) git(t *testing.T, args ...string) {
 	t.Helper()
 	command := exec.Command("git", append([]string{"-c", "core.fsmonitor=false", "-c", "core.hooksPath=/dev/null", "-C", project.root}, args...)...)
@@ -306,12 +421,12 @@ func (project project) git(t *testing.T, args ...string) {
 }
 
 // addWorktree returns a new linked worktree with the committed files of the project.
-func (project project) addWorktree(t *testing.T) project {
+func (project project) addWorktree(t *testing.T, name string) project {
 	t.Helper()
 	linked := project
-	linked.root = filepath.Join(filepath.Dir(project.root), "linked")
+	linked.root = filepath.Join(filepath.Dir(project.root), name)
 	linked.cacheDir = root.CacheDir(linked.root)
-	project.git(t, "worktree", "add", "-q", "-b", "linked", linked.root)
+	project.git(t, "worktree", "add", "-q", "-b", name, linked.root)
 	return linked
 }
 
@@ -329,14 +444,16 @@ func (project project) warmUp(t *testing.T) {
 	}
 }
 
-func (project project) restart(t *testing.T) {
+func (project project) restart(t *testing.T) (output string) {
 	t.Helper()
-	if output, err := exec.Command(project.binary, "restart").CombinedOutput(); err != nil {
-		t.Fatalf("restart: %v\n%s", err, output)
+	printed, err := exec.Command(project.binary, "restart").CombinedOutput()
+	if err != nil {
+		t.Fatalf("restart: %v\n%s", err, printed)
 	}
 	if server.Opened(project.cacheDir) {
 		t.Fatalf("the server of %s runs after the restart", project.cacheDir)
 	}
+	return string(printed)
 }
 
 // client is an LSP client that talks to the binary, as an editor does.
@@ -395,8 +512,11 @@ func (project project) connect(t *testing.T) *client {
 	}()
 
 	client.request(t, "initialize", map[string]any{
-		"processId":    os.Getpid(),
-		"capabilities": map[string]any{"textDocument": map[string]any{"diagnostic": map[string]any{}}},
+		"processId": os.Getpid(),
+		"capabilities": map[string]any{
+			"textDocument": map[string]any{"diagnostic": map[string]any{}},
+			"window":       map[string]any{"workDoneProgress": true},
+		},
 	})
 	client.send(t, map[string]any{"method": "initialized", "params": map[string]any{}})
 	return client
@@ -420,9 +540,7 @@ func (client *client) waitFor(t *testing.T, description string, matches func(mes
 			if !open {
 				t.Fatalf("the connection closed before %s", description)
 			}
-			if received.Method != "" && received.ID != nil {
-				client.send(t, map[string]any{"id": received.ID, "result": nil})
-			}
+			client.answer(t, received)
 			if matches(received) {
 				return received
 			}
@@ -446,6 +564,46 @@ func (client *client) request(t *testing.T, method string, params map[string]any
 	return response.Result
 }
 
+func (client *client) answer(t *testing.T, received message) {
+	t.Helper()
+	if received.Method != "" && received.ID != nil {
+		client.send(t, map[string]any{"id": received.ID, "result": nil})
+	}
+}
+
+// skipMessages drops the messages that are already here.
+func (client *client) skipMessages(t *testing.T) {
+	t.Helper()
+	for {
+		select {
+		case received, open := <-client.messages:
+			if !open {
+				t.Fatalf("the connection of %s closed", client.project.root)
+			}
+			client.answer(t, received)
+		default:
+			return
+		}
+	}
+}
+
+// waitForReady waits for the first import of the client, which can change the answers.
+func (client *client) waitForReady(t *testing.T) {
+	t.Helper()
+	client.waitFor(t, "intellij/ready-for-test", func(message message) bool {
+		return message.Method == "intellij/ready-for-test"
+	})
+}
+
+// waitForImport waits for the end of a Gradle import.
+func (client *client) waitForImport(t *testing.T) message {
+	t.Helper()
+	return client.waitFor(t, "end of a Gradle import", func(message message) bool {
+		return message.Method == "intellij/workspaceImportState" && bytes.Contains(message.body, []byte(`"FINISHED"`)) &&
+			bytes.Contains(message.body, []byte(`"gradle"`))
+	})
+}
+
 func (client *client) uri(path string) string {
 	return (&url.URL{Scheme: "file", Path: filepath.Join(client.project.root, path)}).String()
 }
@@ -453,7 +611,7 @@ func (client *client) uri(path string) string {
 func (client *client) open(t *testing.T, path string) {
 	t.Helper()
 	client.send(t, map[string]any{"method": "textDocument/didOpen", "params": map[string]any{
-		"textDocument": map[string]any{"uri": client.uri(path), "languageId": "kotlin", "version": 1, "text": projectFiles[path]},
+		"textDocument": map[string]any{"uri": client.uri(path), "languageId": "kotlin", "version": 1, "text": client.project.read(t, path)},
 	}})
 }
 
@@ -461,7 +619,7 @@ func (client *client) open(t *testing.T, path string) {
 // text.
 func (client *client) definition(t *testing.T, path, text string) string {
 	t.Helper()
-	content := projectFiles[path]
+	content := client.project.read(t, path)
 	offset := strings.LastIndex(content, text)
 	if offset < 0 {
 		t.Fatalf("%s has no text %q", path, text)

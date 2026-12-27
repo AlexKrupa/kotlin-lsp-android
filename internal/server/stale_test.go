@@ -86,7 +86,7 @@ func TestRemoveStaleKeepsLockedFolder(t *testing.T) {
 	base := t.TempDir()
 	cacheRoot := filepath.Join(base, "cache")
 	cacheDir, _ := staleFolder(t, cacheRoot, filepath.Join(base, "gone"), filepath.Join(base, "workspaces"))
-	lock, err := lockFolder(cacheDir)
+	lock, err := lockFolder(cacheDir, syscall.LOCK_EX)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -201,6 +201,21 @@ func TestRemoveStaleKeepsIndexFoldersDuringServerStart(t *testing.T) {
 
 	if !exists(usedDir) || !exists(unusedDir) {
 		t.Fatalf("used index folder exists: %v, unused index folder exists: %v, want both kept", exists(usedDir), exists(unusedDir))
+	}
+}
+
+func TestRemoveStaleKeepsIndexOfClientThatEndedBeforeItsRecord(t *testing.T) {
+	shortIndexFolderTimeout(t)
+	rootPath := newRoot(t)
+	client := connectClient(t, rootPath)
+	exchange(t, client, initializeRequest(rootPath))
+	client.Close()
+	workspaces := filepath.Join(root.ServerDir(rootPath), "workspaces")
+
+	removeStale(root.CacheRoot(), workspaces)
+
+	if !exists(filepath.Join(workspaces, filepath.Base(rootPath))) {
+		t.Fatal("the index folder that the running server opened is removed")
 	}
 }
 

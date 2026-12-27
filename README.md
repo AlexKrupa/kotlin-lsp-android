@@ -7,8 +7,8 @@ Android build variant.
 
 The repo has three parts:
 
-- A Go binary. It sits between an LSP client and one shared `kotlin-lsp` server for each Gradle
-  root.
+- A Go binary. It sits between an LSP client and one shared `kotlin-lsp` server for each git repo,
+  with all its worktrees.
 - A small Neovim plugin. It opens `jar:` buffers, looks up names in `.gradle.kts` files, and adds
   the command `:AndroidVariant`.
 - A Claude Code plugin. It starts the binary for Kotlin files.
@@ -114,6 +114,17 @@ grep is fine.
 
 ## Usage
 
+### Shared server
+
+All worktrees of a git repo use one kotlin-lsp server, because each server needs gigabytes of memory.
+The first client starts it. Each worktree keeps its own variant, library versions, JDK, and index. A
+submodule and a project outside git have their own server.
+
+If one worktree crashes the server, the clients of all worktrees lose the connection. Neovim and
+Claude Code then reconnect by themselves. Neovim stops after 3 reconnects of a root in 10 minutes. To
+give a worktree its own server, set
+[`shared-server=false`](#root-properties) in it.
+
 ### Variants
 
 | Command | Effect |
@@ -143,27 +154,30 @@ end
 __kotlin_lsp_warmup
 ```
 
-The command does nothing for a root with a running server, or for a new clone, which has no cache
-folder. Warm-ups of different roots run one at a time, because parallel imports compete for the
+The command does nothing for a root that the running server already opened, or for a new clone, which
+has no cache folder. Warm-ups of different roots run one at a time, because parallel imports compete for the
 CPU. A new linked worktree whose main worktree has a cache gets a copy of the main caches at its
-first start: the cache folder and the kotlin-lsp index. Then its first server start needs no
-Gradle run for library sources and no new index, and the warm-up also works for it. kotlin-lsp
-still runs its own full import about 20 s after each server start, also when it loads the
-workspace model from its cache. During this import, LSP calls still get answers, in about 5 s
+first start: the cache folder and the kotlin-lsp index. Then its first start needs no Gradle run for
+library sources and no new index, and the warm-up also works for it. If the main worktree uses
+another server, for example with `shared-server=false` in only one of the two worktrees, a worktree
+on the shared server builds a new index. kotlin-lsp still runs its own full import when the first
+client of a worktree connects, also when it loads the workspace model from its cache. During this import, LSP calls still get answers, in about 5 s
 (median).
 
 At each server start, the watch process removes the cache folder and the kotlin-lsp index of a
 root that no longer exists. It also removes each index folder of
 `~/Library/Caches/JetBrains/IntelliJServer/workspaces` that no cache folder uses. Thus, run
-kotlin-lsp only through kotlin-lsp-android. If the root of a running server is deleted, for example
-with `git worktree remove`, the watch process stops the server within a minute after the last client
-exits, and removes its cache folder and index. A cache folder from an older version has no `root` file and stays. If its server does not
+kotlin-lsp only through kotlin-lsp-android. If a worktree is deleted while the server runs, for example
+with `git worktree remove`, the watch process removes its cache folder and index within two minutes
+after its last client exits. The server keeps running for the other worktrees. With no worktree left,
+it stops within a minute. A cache folder with no `root` file is from a much older version and stays. If its server does not
 run, you can delete it by hand.
 
 ### Restart after an update
 
 After an update of kotlin-lsp or of this binary, the running servers and clients still use the old
-version. `kotlin-lsp restart` stops the servers of all roots, from any folder:
+version. `kotlin-lsp restart` stops the servers of all repos, from any folder, and prints the
+worktrees of each server:
 
 ```fish
 brew upgrade kotlin-lsp; and kotlin-lsp restart
@@ -174,8 +188,7 @@ restart. A server with no client starts again at its next use.
 
 ### Root properties
 
-To configure the server of a root, put the optional file `.kotlin-lsp.properties` in the root. Each
-line is `key=value`. A line that starts with `#` is a comment.
+To configure a root, put the optional file `.kotlin-lsp.properties` in it. Each line is `key=value`. A line that starts with `#` is a comment.
 
 ```properties
 heap=6g
@@ -184,13 +197,15 @@ java-home=/Library/Java/JavaVirtualMachines/zulu-21.jdk/Contents/Home
 
 | Key | Value | Default |
 | --- | --- | --- |
-| `heap` | Maximum heap of the server, in the format of `-Xmx`, for example `6g` or `4096m`. The binary adds `-Xmx<heap>` to `IJ_JAVA_OPTIONS` of the server, not of Gradle. | 2 GB, from `-Xmx2048m` in the `intellij-server.vmoptions` file of Homebrew |
-| `java-home` | The JDK of all Gradle runs of the root: the import of the server, the library sources, and the model of the `.gradle.kts` files. The folder must contain `bin/java`. The analysis of the code also uses this JDK, but a module with a Gradle toolchain uses the JDK of the toolchain. | `JAVA_HOME` of the client. Without it, kotlin-lsp takes the newest installed JDK that the Gradle version supports. |
-| `idle-stop` | Time with no client before the server stops, in the format of Go durations, for example `30m` or `2h`. | `1h` |
+| `shared-server` | `true`: the root uses the server of its git repo. `false`: the root has its own server. | `true` |
+| `heap` | Maximum heap of the server, in the format of `-Xmx`, for example `6g` or `4096m`. The binary adds `-Xmx<heap>` to `IJ_JAVA_OPTIONS` of the server, not of Gradle. For a shared server, the worktree whose client starts the server gives the value. | `4g` for the server of a git repo, if `IJ_JAVA_OPTIONS` has no `-Xmx`. Java takes heap only when it needs it. With `shared-server=false` or outside git, 2 GB from `-Xmx2048m` in the `intellij-server.vmoptions` file of Homebrew |
+| `java-home` | The JDK of all Gradle runs of the root: the import of the server, the library sources, and the model of the `.gradle.kts` files. The folder must contain `bin/java`. The analysis of the code also uses this JDK, but a module with a Gradle toolchain uses the JDK of the toolchain. Each worktree has its own value. | `JAVA_HOME` of the client. Without it, kotlin-lsp takes the newest installed JDK that the Gradle version supports. |
+| `idle-stop` | Time with no client before the server stops, in the format of Go durations, for example `30m` or `2h`. A shared server stops when no worktree has a client. The worktree whose client starts the server gives the value. | `1h` |
 
-A change of `heap` or `idle-stop` applies at the next start of the server. A change of `java-home`
-applies at the next start of a client, and starts an import. If the file has
-an unknown key or an invalid value, the client does not start and shows the error. To use one file in all worktrees of a repo, link it into each worktree.
+A change of `shared-server`, `heap`, or `idle-stop` applies after `kotlin-lsp restart` or the idle
+stop of the server. A change of `java-home` applies at the next start of a client, and starts an
+import. If the file has an unknown key or an invalid value, the client does not start and shows the
+error. To use one file in all worktrees of a repo, link it into each worktree.
 
 ### Gradle scripts
 
@@ -244,10 +259,11 @@ task of the selected variant. The server then knows the opt-ins of `optIn` and o
 | --- | --- |
 | `cmd/kotlin-lsp-android/` | Entry point and subcommands |
 | `internal/proxy/`, `internal/lsp/` | Message copy between a client and the server |
-| `internal/server/` | Start, shared use, and idle stop of the server of a root |
+| `internal/server/` | Choice, start, shared use, and idle stop of a server, and the cleanup |
 | `internal/root/` | Gradle root of a folder |
 | `internal/lockfile/`, `internal/atomicfile/` | File locks and complete file writes between processes |
 | `internal/environment/` | Environment variables of the server and of Gradle |
+| `internal/seed/` | Copy of the main caches for a new worktree |
 | `internal/sources/` | Gradle run before the first start of a root |
 | `internal/reimport/` | Import after a failed import |
 | `internal/variant/`, `internal/warmup/`, `internal/scriptmodel/`, `internal/download/`, `internal/properties/` | One subcommand or one file each |
@@ -267,7 +283,7 @@ task of the selected variant. The server then knows the opt-ins of `optIn` and o
 | `make test` | Go tests with the race detector |
 | `make test-lua` | Neovim plugin tests, with no user configuration |
 | `make test-gradle` | Init script tests. `ANDROID_HOME` must be set |
-| `make test-server` | The binary with the installed `kotlin-lsp` server, in about 50 s. `ANDROID_HOME` must be set |
+| `make test-server` | The binary with the installed `kotlin-lsp` server, in about 80 s. `ANDROID_HOME` must be set |
 
 The repo relies on parts of kotlin-lsp that are not a stable API, for example log texts and
 notifications. Run `make test-server` after each update of kotlin-lsp. To test a version before you

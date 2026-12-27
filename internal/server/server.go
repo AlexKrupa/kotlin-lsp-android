@@ -30,6 +30,8 @@ const (
 // The log category of the Gradle import of kotlin-lsp 271.
 const importLogCategory = "com.intellij.ls.server.importing.ImportExecutionKt"
 
+var errCannotWatch = errors.New("the server cannot watch files")
+
 // The text of kotlin-lsp 271. A server with this failure answers initialize, but no later request.
 const watcherFailure = "FileWatcherException"
 
@@ -39,7 +41,6 @@ var (
 	indexFolderTimeout = 30 * time.Second
 )
 
-// The files in the folder of a server.
 const (
 	portFileName = "port"
 	pidFileName  = "pid"
@@ -55,7 +56,7 @@ func start(serverDir string, read properties.Properties) (net.Conn, error) {
 	if err != nil {
 		return nil, err
 	}
-	if err := writeRecord(serverDir, idleStopFileName, read.IdleStop.String()); err != nil {
+	if err := atomicfile.Write(filepath.Join(serverDir, idleStopFileName), []byte(read.IdleStop.String())); err != nil {
 		return nil, err
 	}
 	portPath := filepath.Join(serverDir, portFileName)
@@ -105,7 +106,9 @@ func start(serverDir string, read properties.Properties) (net.Conn, error) {
 			return conn, nil
 		}
 		if time.Now().After(deadline) {
-			return nil, fmt.Errorf("it does not listen after %s, see %s", startTimeout, logPath)
+			timeout := fmt.Errorf("it does not listen after %s, see %s", startTimeout, logPath)
+			_, err := stop(serverDir)
+			return nil, errors.Join(timeout, err)
 		}
 		select {
 		case <-exited: //nolint:errcheck // ProcessState has the exit status, also for a nil error.
@@ -115,54 +118,27 @@ func start(serverDir string, read properties.Properties) (net.Conn, error) {
 	}
 }
 
-func stop(serverDir string) error {
-	port, err := readPort(serverDir)
-	if err != nil {
-		return nil
+// stop waits for the end of the process, because a server can still write its index after its port
+// closes. It returns false if no server runs. The caller holds the lock of the server.
+func stop(serverDir string) (stopped bool, err error) {
+	pid := runningPID(serverDir, pidFileName)
+	if pid == 0 {
+		return false, nil
 	}
-	conn, err := dial(port)
-	if err != nil {
-		return nil
+	if err := terminate(pid); err != nil {
+		return false, fmt.Errorf("stop server %d: %w", pid, err)
 	}
-	conn.Close()
-
-	pid, err := readPID(serverDir)
-	if err != nil {
-		return err
-	}
-	if err := syscall.Kill(pid, syscall.SIGTERM); err != nil {
-		return fmt.Errorf("stop server %d of %s: %w", pid, serverDir, err)
-	}
-
-	deadline := time.Now().Add(stopTimeout)
-	for {
-		conn, err := dial(port)
-		if err != nil {
-			return nil
-		}
-		conn.Close()
+	for deadline := time.Now().Add(stopTimeout); runs(serverDir); time.Sleep(pollInterval) {
 		if time.Now().After(deadline) {
-			return fmt.Errorf("server %d of %s still listens on port %s after %s", pid, serverDir, port, stopTimeout)
+			return false, fmt.Errorf("server %d of %s still runs %s after its stop", pid, serverDir, stopTimeout)
 		}
-		time.Sleep(pollInterval)
 	}
+	return true, nil
 }
 
-// A server can still write its index after its port closes.
-func waitForExit(serverDir string) error {
-	deadline := time.Now().Add(stopTimeout)
-	for runs(serverDir) {
-		if time.Now().After(deadline) {
-			return fmt.Errorf("server of %s still runs %s after its stop", serverDir, stopTimeout)
-		}
-		time.Sleep(pollInterval)
-	}
-	return nil
-}
-
-// checkWatcher stops a server that logged a file watcher failure, because such a server stays up
-// and answers no request of the next clients. It reads only the part of the log after the last
-// check.
+// checkWatcher returns errCannotWatch for a server that logged a file watcher failure. Such a server
+// stays up and answers no request of the next clients. checkWatcher reads only the part of the log
+// after the last check.
 func checkWatcher(serverDir string) error {
 	logPath := filepath.Join(serverDir, logFileName)
 	checkedPath := filepath.Join(serverDir, checkedFileName)
@@ -171,9 +147,8 @@ func checkWatcher(serverDir string) error {
 		return err
 	}
 	if failed {
-		failure := fmt.Errorf("the server cannot watch files. macOS allows 1024 file event (FSEvents) clients, and all are in use. "+
-			"Stop unused watchers, for example `git fsmonitor--daemon` (`pgrep -fl fsmonitor--daemon`), then start the client again. See %s", logPath)
-		return errors.Join(failure, stop(serverDir))
+		return fmt.Errorf("%w. macOS allows 1024 file event (FSEvents) clients, and all are in use. "+
+			"Stop unused watchers, for example `git fsmonitor--daemon` (`pgrep -fl fsmonitor--daemon`), then start the client again. See %s", errCannotWatch, logPath)
 	}
 	// The next check reads the end again, because a write can split the text over two checks.
 	checked := max(0, end-int64(len(watcherFailure)-1))
@@ -270,10 +245,8 @@ func readPID(serverDir string) (int, error) {
 	return pid, nil
 }
 
-// runs reports whether the server process of serverDir runs.
 func runs(serverDir string) bool {
-	pid, err := readPID(serverDir)
-	return err == nil && syscall.Kill(pid, 0) == nil
+	return runningPID(serverDir, pidFileName) != 0
 }
 
 func dial(port string) (net.Conn, error) {

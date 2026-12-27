@@ -18,7 +18,8 @@ func (worktree *Worktree) IndexDir(read properties.Properties, initialize []byte
 		return "", err
 	}
 	defer func() {
-		err = errors.Join(err, client.Close(), worktree.StopServer(), waitForExit(client.serverDir))
+		closeErr := client.Close()
+		err = errors.Join(err, closeErr, client.stopServer())
 	}()
 	if err := client.SetDeadline(time.Now().Add(indexFolderTimeout)); err != nil {
 		return "", fmt.Errorf("set deadline for the index folder of %s: %w", worktree.Root, err)

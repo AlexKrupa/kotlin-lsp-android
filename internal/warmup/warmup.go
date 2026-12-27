@@ -41,24 +41,24 @@ func Lock() (*os.File, error) {
 }
 
 // Run calls check with the initialize response, before the initialized notification.
-func Run(conn net.Conn, root string, projects []lsp.Project, timeout time.Duration, check func(response []byte) error) error {
+func Run(conn net.Conn, workspace lsp.Workspace, timeout time.Duration, check func(response []byte) error) error {
 	defer conn.Close()
 	if err := conn.SetDeadline(time.Now().Add(timeout)); err != nil {
-		return fmt.Errorf("set deadline for the warm-up of %s: %w", root, err)
+		return fmt.Errorf("set deadline for the warm-up of %s: %w", workspace.Root, err)
 	}
-	initialize, err := lsp.InitializeRequest(initializeID, root, projects)
+	initialize, err := lsp.InitializeRequest(initializeID, workspace)
 	if err != nil {
 		return err
 	}
 	if err := lsp.WriteMessage(conn, initialize); err != nil {
-		return fmt.Errorf("send initialize for %s: %w", root, err)
+		return fmt.Errorf("send initialize for %s: %w", workspace.Root, err)
 	}
 
 	reader := bufio.NewReader(conn)
 	for {
 		body, err := lsp.ReadMessage(reader)
 		if err != nil {
-			return fmt.Errorf("warm-up of %s did not get %s: %w", root, readyMethod, err)
+			return fmt.Errorf("warm-up of %s did not get %s: %w", workspace.Root, readyMethod, err)
 		}
 		var message serverMessage
 		if err := json.Unmarshal(body, &message); err != nil {
@@ -76,7 +76,7 @@ func Run(conn net.Conn, root string, projects []lsp.Project, timeout time.Durati
 			err = send(conn, map[string]any{"jsonrpc": "2.0", "id": message.ID, "result": result(message)})
 		}
 		if err != nil {
-			return fmt.Errorf("answer %s for %s: %w", message.Method, root, err)
+			return fmt.Errorf("answer %s for %s: %w", message.Method, workspace.Root, err)
 		}
 	}
 }

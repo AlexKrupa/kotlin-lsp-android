@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"syscall"
 )
 
 // An older binary kept the state of the server in the cache folder of the root. This file moves such
@@ -24,7 +25,6 @@ const (
 	legacyIndexSuffix = "/index/kotlin-server"
 )
 
-// IsLegacy reports whether cacheDir is still in the form of an older binary.
 func IsLegacy(cacheDir string) bool {
 	return exists(filepath.Join(cacheDir, legacyMark))
 }
@@ -57,7 +57,7 @@ func stopLegacy(cacheDir string) (string, error) {
 	if err != nil || !IsLegacy(cacheDir) {
 		return "", nil
 	}
-	lock, err := lockFolder(cacheDir)
+	lock, err := lockFolder(cacheDir, syscall.LOCK_EX)
 	if err != nil {
 		return "", err
 	}
@@ -72,7 +72,6 @@ func stopLegacy(cacheDir string) (string, error) {
 	return string(rootPath), nil
 }
 
-// legacyRuns reports whether a server of an older binary runs for cacheDir.
 func legacyRuns(cacheDir string) bool {
 	return IsLegacy(cacheDir) && runs(cacheDir)
 }

@@ -53,8 +53,9 @@ func startWatch(serverDir string) error {
 }
 
 // Watch stops the server of serverDir after its idle-stop time with no client, or with no client and
-// no root, and writes the init script again after kotlin-lsp deletes it. At its start and its end, it
-// removes the caches of roots that no longer exist and the unused server folders. At its start, it
+// no root, and writes the init script again after kotlin-lsp deletes it. While the server runs, it
+// removes the caches of its deleted worktrees that have no client. At its start and its end, it
+// removes the caches of all roots that no longer exist and the unused server folders. At its start, it
 // also removes the unused kotlin-lsp indexes. If another Watch runs for serverDir, it returns at once.
 func Watch(serverDir string) error {
 	watchLock, err := lockWatch(serverDir, syscall.LOCK_EX|syscall.LOCK_NB)
@@ -66,10 +67,6 @@ func Watch(serverDir string) error {
 	}
 	defer watchLock.Close()
 	if err := writeWatchPID(watchLock); err != nil {
-		return err
-	}
-	idleStop, err := readIdleStop(serverDir)
-	if err != nil {
 		return err
 	}
 	cacheRoot := filepath.Dir(filepath.Dir(serverDir))
@@ -93,30 +90,40 @@ func Watch(serverDir string) error {
 	if err != nil {
 		return err
 	}
-	// In a goroutine, so that the restore of the init script does not wait for large removals.
+	// All removals are in goroutines, so that the restore of the init script does not wait for them.
 	go removeStale(cacheRoot, workspaces)
+	// It has a value while no removal of closed worktrees runs.
+	closedWorktrees := make(chan []string, 1)
+	closedWorktrees <- nil
 
 	lastClientTime := time.Now()
 	for {
 		if err := events.wait(time.Now().Add(watchInterval)); err != nil {
 			return err
 		}
-		stopped, err := stopIfIdle(serverDir, idleStop, &lastClientTime)
+		stopped, err := stopIfIdle(serverDir, &lastClientTime)
 		if err != nil {
 			return err
 		}
 		if stopped {
 			// Before the removal, so that the watch process of a new server can take the lock.
 			watchLock.Close()
+			// An exit during the removal leaves a part of the folders.
+			<-closedWorktrees
 			removeStale(cacheRoot, "")
 			return nil
+		}
+		select {
+		case closedBefore := <-closedWorktrees:
+			go func() { closedWorktrees <- removeClosed(serverDir, closedBefore) }()
+		default:
 		}
 	}
 }
 
-// stopIfIdle holds the start lock, so that no client connects during the check and the stop.
-func stopIfIdle(serverDir string, idleStop time.Duration, lastClientTime *time.Time) (stopped bool, err error) {
-	lock, err := lockFolder(serverDir)
+// stopIfIdle holds the lock of the server, so that no client connects during the check and the stop.
+func stopIfIdle(serverDir string, lastClientTime *time.Time) (stopped bool, err error) {
+	lock, err := lockFolder(serverDir, syscall.LOCK_EX)
 	if err != nil {
 		return false, err
 	}
@@ -135,10 +142,15 @@ func stopIfIdle(serverDir string, idleStop time.Duration, lastClientTime *time.T
 		return false, err
 	}
 	clients.Close()
+	// At each check, because a client of another worktree can start the server again after a crash.
+	idleStop, err := readIdleStop(serverDir)
+	if err != nil {
+		return false, err
+	}
 	if time.Since(*lastClientTime) < idleStop && !rootsGone(serverDir) {
 		return false, nil
 	}
-	if err := stop(serverDir); err != nil {
+	if _, err := stop(serverDir); err != nil {
 		return false, fmt.Errorf("stop idle server of %s: %w", serverDir, err)
 	}
 	return true, nil

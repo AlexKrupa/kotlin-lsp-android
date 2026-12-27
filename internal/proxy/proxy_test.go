@@ -10,8 +10,11 @@ import (
 	"os/exec"
 	"path/filepath"
 	"reflect"
+	"strconv"
 	"strings"
+	"syscall"
 	"testing"
+	"time"
 
 	"github.com/AlexKrupa/kotlin-lsp-android/internal/lsp"
 	"github.com/AlexKrupa/kotlin-lsp-android/internal/properties"
@@ -70,7 +73,7 @@ func TestProxyRewritesInitializeAndCopiesBothWays(t *testing.T) {
 	projects := []lsp.Project{{Type: "gradle", Path: "file:///project", Env: map[string]string{"LSP_ANDROID_VARIANT": "debug"}}}
 	result := make(chan error, 1)
 	go func() {
-		result <- Run(clientIn, clientOut, conn, rootPath, projects, make(chan struct{}, 1), noCheck)
+		result <- Run(clientIn, clientOut, conn, lsp.Workspace{Root: rootPath, Projects: projects}, make(chan struct{}, 1), noCheck)
 	}()
 	replies := bufio.NewReader(fromProxy)
 
@@ -125,7 +128,9 @@ func TestProxyGivesInitializeResponseToClient(t *testing.T) {
 	clientIn, toProxy := io.Pipe()
 	defer toProxy.Close()
 	fromProxy, clientOut := io.Pipe()
-	go func() { _ = Run(clientIn, clientOut, conn, rootPath, nil, make(chan struct{}, 1), conn.Initialized) }()
+	go func() {
+		_ = Run(clientIn, clientOut, conn, lsp.Workspace{Root: rootPath}, make(chan struct{}, 1), conn.Initialized)
+	}()
 
 	if err := lsp.WriteMessage(toProxy, []byte(`{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}`)); err != nil {
 		t.Fatalf("write initialize: %v", err)
@@ -145,10 +150,48 @@ func TestProxyReportsServerClose(t *testing.T) {
 	clientIn, toProxy := io.Pipe()
 	defer toProxy.Close()
 	result := make(chan error, 1)
-	go func() { result <- Run(clientIn, io.Discard, conn, rootPath, nil, make(chan struct{}, 1), noCheck) }()
+	go func() {
+		result <- Run(clientIn, io.Discard, conn, lsp.Workspace{Root: rootPath}, make(chan struct{}, 1), noCheck)
+	}()
 
 	if _, err := server.StopAll(root.CacheRoot()); err != nil {
 		t.Fatalf("StopAll returned error: %v", err)
+	}
+
+	if err := <-result; !errors.Is(err, ErrServerClosed) {
+		t.Fatalf("Run returned %v, want ErrServerClosed", err)
+	}
+}
+
+func TestProxyReportsServerCloseAfterCrashWithUnreadMessage(t *testing.T) {
+	conn, rootPath := connect(t)
+	clientIn, toProxy := io.Pipe()
+	defer toProxy.Close()
+	result := make(chan error, 1)
+	go func() {
+		result <- Run(clientIn, io.Discard, conn, lsp.Workspace{Root: rootPath}, make(chan struct{}, 1), noCheck)
+	}()
+	content, err := os.ReadFile(filepath.Join(root.ServerDir(rootPath), "pid"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	pid, err := strconv.Atoi(string(content))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// The stopped process does not read the message.
+	if err := syscall.Kill(pid, syscall.SIGSTOP); err != nil {
+		t.Fatal(err)
+	}
+	for range 2 {
+		if err := lsp.WriteMessage(toProxy, []byte(`{"jsonrpc":"2.0","method":"textDocument/didOpen","params":{}}`)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	time.Sleep(100 * time.Millisecond)
+	if err := syscall.Kill(pid, syscall.SIGKILL); err != nil {
+		t.Fatal(err)
 	}
 
 	if err := <-result; !errors.Is(err, ErrServerClosed) {
@@ -161,7 +204,7 @@ func TestProxySignalsFailedImportAndCopiesMessage(t *testing.T) {
 	clientIn, toProxy := io.Pipe()
 	fromProxy, clientOut := io.Pipe()
 	failures := make(chan struct{}, 1)
-	go func() { _ = Run(clientIn, clientOut, conn, rootPath, nil, failures, noCheck) }()
+	go func() { _ = Run(clientIn, clientOut, conn, lsp.Workspace{Root: rootPath}, failures, noCheck) }()
 	replies := bufio.NewReader(fromProxy)
 	if err := lsp.WriteMessage(toProxy, []byte(`{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}`)); err != nil {
 		t.Fatalf("write initialize: %v", err)
@@ -194,7 +237,9 @@ func TestProxyStopsAfterFailedCheck(t *testing.T) {
 	fromProxy, clientOut := io.Pipe()
 	result := make(chan error, 1)
 	check := func([]byte) error { return errors.New("watcher") }
-	go func() { result <- Run(clientIn, clientOut, conn, rootPath, nil, make(chan struct{}, 1), check) }()
+	go func() {
+		result <- Run(clientIn, clientOut, conn, lsp.Workspace{Root: rootPath}, make(chan struct{}, 1), check)
+	}()
 
 	if err := lsp.WriteMessage(toProxy, []byte(`{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}`)); err != nil {
 		t.Fatalf("write initialize: %v", err)

@@ -2,11 +2,20 @@
 package atomicfile
 
 import (
+	"bytes"
 	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
 )
+
+// WriteChanged keeps a file with the same content, so that its modification time stays.
+func WriteChanged(path string, content []byte) error {
+	if existing, err := os.ReadFile(path); err == nil && bytes.Equal(existing, content) {
+		return nil
+	}
+	return Write(path, content)
+}
 
 // Write uses a temp file with a unique name, because two processes can write the same path at the
 // same time.

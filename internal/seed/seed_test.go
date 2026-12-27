@@ -111,6 +111,27 @@ func exists(path string) bool {
 	return err == nil
 }
 
+// connect returns a client whose server stops at the end of the test.
+func connect(t *testing.T, rootPath string, read properties.Properties) *server.Client {
+	t.Helper()
+	worktree, err := server.OpenWorktree(rootPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer worktree.Close()
+	client, err := worktree.Connect(read)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		client.Close()
+		if _, err := server.StopAll(root.CacheRoot()); err != nil {
+			t.Error(err)
+		}
+	})
+	return client
+}
+
 func cloneIndexOf(t *testing.T, rootPath string) string {
 	t.Helper()
 	worktree, err := server.OpenWorktree(rootPath)
@@ -213,6 +234,79 @@ func TestCloneIndexStartsNoServerWithoutMainIndex(t *testing.T) {
 
 	if clonedIndex != "" || exists(root.ServerDir(linkedRoot)) {
 		t.Fatalf("CloneIndex = %q, server folder exists: %v, want no index and no server", clonedIndex, exists(root.ServerDir(linkedRoot)))
+	}
+}
+
+func TestIndexSourceIsMainRootOnlyWithOneServer(t *testing.T) {
+	shared, own := properties.Properties{SharedServer: true}, properties.Properties{}
+	for _, test := range []struct {
+		name  string
+		setup func(t *testing.T, mainRoot, linkedRoot, mainIndex string)
+		found bool
+	}{
+		{"no server opened the main index", func(*testing.T, string, string, string) {}, true},
+		{"the same server opened the main index", func(t *testing.T, mainRoot, _, _ string) {
+			connect(t, mainRoot, shared)
+		}, true},
+		{"another server opened the main index", func(t *testing.T, mainRoot, _, _ string) {
+			connect(t, mainRoot, own)
+		}, false},
+		{"another server can open the main index later", func(t *testing.T, mainRoot, _, _ string) {
+			writeFile(t, filepath.Join(mainRoot, properties.FileName), "shared-server=false\n")
+		}, false},
+		{"a server of an older binary runs for the main worktree", func(t *testing.T, mainRoot, _, mainIndex string) {
+			mainCache := root.CacheDir(mainRoot)
+			writeFile(t, filepath.Join(mainCache, "server.log"), "Index directory: "+mainIndex+"/index/kotlin-server\n")
+			// Any process with the cache folder in its arguments.
+			process := exec.Command("tail", "-f", filepath.Join(mainCache, "server.log"))
+			if err := process.Start(); err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() {
+				_ = process.Process.Kill()
+				_ = process.Wait()
+			})
+			writeFile(t, filepath.Join(mainCache, "pid"), fmt.Sprint(process.Process.Pid))
+		}, false},
+		{"the linked worktree has an index", func(t *testing.T, _, linkedRoot, _ string) {
+			writeFile(t, filepath.Join(root.CacheDir(linkedRoot), "index"), "/index")
+		}, false},
+		{"the main index is gone", func(t *testing.T, _, _, mainIndex string) {
+			if err := os.RemoveAll(mainIndex); err != nil {
+				t.Fatal(err)
+			}
+		}, false},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			mainRoot, linkedRoot := newWorktrees(t)
+			test.setup(t, mainRoot, linkedRoot, fillMainCache(t, mainRoot))
+			client := connect(t, linkedRoot, shared)
+
+			source := IndexSource(linkedRoot, root.CacheDir(linkedRoot), client)
+
+			if want := map[bool]string{true: mainRoot}[test.found]; source != want {
+				t.Fatalf("IndexSource = %q, want %q", source, want)
+			}
+		})
+	}
+}
+
+func TestMainWorktreeUsesServerThatCopiesItsIndex(t *testing.T) {
+	mainRoot, linkedRoot := newWorktrees(t)
+	fillMainCache(t, mainRoot)
+	client := connect(t, linkedRoot, properties.Properties{SharedServer: true})
+	if source := IndexSource(linkedRoot, root.CacheDir(linkedRoot), client); source != mainRoot {
+		t.Fatalf("IndexSource = %q, want %s", source, mainRoot)
+	}
+	if server.Opened(root.CacheDir(mainRoot)) {
+		t.Error("Opened = true for the main worktree with no client")
+	}
+
+	connect(t, mainRoot, properties.Properties{})
+
+	mainServer, linkedServer := readFile(t, filepath.Join(root.CacheDir(mainRoot), "server")), readFile(t, filepath.Join(root.CacheDir(linkedRoot), "server"))
+	if mainServer != linkedServer {
+		t.Fatalf("server of the main worktree = %s, want %s, which has its index open", mainServer, linkedServer)
 	}
 }
 

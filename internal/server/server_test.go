@@ -272,7 +272,7 @@ func TestStopServerEndsServer(t *testing.T) {
 	}
 	defer worktree.Close()
 
-	err = worktree.StopServer()
+	err = worktree.StopServer(testProperties)
 
 	if err != nil {
 		t.Fatalf("StopServer returned error: %v", err)

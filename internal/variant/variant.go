@@ -59,5 +59,5 @@ func Set(rootPath, name string) error {
 		return fmt.Errorf("write %s: %w", variantPath, err)
 	}
 	prepareErr := sources.Prepare(rootPath, worktree.CacheDir, read.JavaHome)
-	return errors.Join(prepareErr, worktree.StopServer())
+	return errors.Join(prepareErr, worktree.StopServer(read))
 }

@@ -4,7 +4,6 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
-	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -89,16 +88,12 @@ func runTask(root, cacheDir, javaHome string, arguments ...string) error {
 func Projects(root, cacheDir, javaHome string) []lsp.Project {
 	projects := []lsp.Project{{
 		Type:     "gradle",
-		Path:     fileURI(root),
+		Path:     lsp.FileURI(root),
 		Env:      environment.Worktree(cacheDir, javaHome),
 		JavaHome: javaHome,
 	}}
 	if !Exists(cacheDir) {
 		return projects
 	}
-	return append(projects, lsp.Project{Type: "json", Path: fileURI(filepath.Join(cacheDir, "library-sources"))})
-}
-
-func fileURI(path string) string {
-	return (&url.URL{Scheme: "file", Path: path}).String()
+	return append(projects, lsp.Project{Type: "json", Path: lsp.FileURI(filepath.Join(cacheDir, "library-sources"))})
 }

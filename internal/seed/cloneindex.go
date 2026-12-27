@@ -12,8 +12,8 @@ import (
 	"github.com/AlexKrupa/kotlin-lsp-android/internal/sources"
 )
 
-// CloneIndex fills the index folder of the worktree with a clone of the index of the main worktree. It
-// returns the folder, or "" if it cloned no index.
+// CloneIndex fills the index folder of a worktree with its own server with a clone of the index of the
+// main worktree. It returns the folder, or "" if it cloned no index.
 func CloneIndex(worktree *server.Worktree, read properties.Properties) string {
 	indexDir, err := cloneIndex(worktree, read)
 	if err != nil {
@@ -27,14 +27,14 @@ func cloneIndex(worktree *server.Worktree, read properties.Properties) (string, 
 	if !found {
 		return "", nil
 	}
-	mainIndex, found := server.RecordedIndexDir(mainCache)
+	mainIndex, found := mainIndex(mainCache)
 	if !found {
 		return "", nil
 	}
-	if _, err := os.Stat(mainIndex); err != nil {
-		return "", nil
-	}
-	initialize, err := lsp.InitializeRequest(1, worktree.Root, sources.Projects(worktree.Root, worktree.CacheDir, read.JavaHome))
+	initialize, err := lsp.InitializeRequest(1, lsp.Workspace{
+		Root:     worktree.Root,
+		Projects: sources.Projects(worktree.Root, worktree.CacheDir, read.JavaHome),
+	})
 	if err != nil {
 		return "", err
 	}

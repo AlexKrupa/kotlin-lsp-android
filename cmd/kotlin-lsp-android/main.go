@@ -1,6 +1,6 @@
-// Command kotlin-lsp-android connects an LSP client to one shared kotlin-lsp server per Gradle
-// root. It ignores arguments such as --stdio, except the subcommands variant, restart, warmup,
-// download, watch, and script-model.
+// Command kotlin-lsp-android connects an LSP client to one shared kotlin-lsp server per git repo. It
+// ignores arguments such as --stdio, except the subcommands variant, restart, warmup, download, watch,
+// and script-model.
 package main
 
 import (
@@ -74,7 +74,7 @@ func run() error {
 	if err != nil {
 		return err
 	}
-	client, projects, err := connect(rootPath)
+	client, workspace, err := connect(rootPath)
 	if err != nil {
 		// Without this message, an LSP client shows only the exit code.
 		if writeErr := lsp.WriteErrorMessage(os.Stdout, fmt.Sprintf("kotlin-lsp-android: %v", err)); writeErr != nil {
@@ -84,13 +84,17 @@ func run() error {
 	}
 	failures := make(chan struct{}, 1)
 	go reimport.Run(rootPath, sources.WorkspaceFile(root.CacheDir(rootPath)), failures)
-	return proxy.Run(os.Stdin, os.Stdout, client, rootPath, projects, failures, client.Initialized)
+	return proxy.Run(os.Stdin, os.Stdout, client, workspace, failures, client.Initialized)
 }
 
 // The clients start the new servers.
 func runRestart() error {
 	stoppedRoots, err := server.StopAll(root.CacheRoot())
 	for _, roots := range stoppedRoots {
+		if len(roots) == 0 {
+			fmt.Println("stopped a server with no known worktree")
+			continue
+		}
 		fmt.Printf("stopped the server of %s\n", strings.Join(roots, ", "))
 	}
 	if len(stoppedRoots) == 0 && err == nil {
@@ -107,7 +111,7 @@ func findRoot() (string, error) {
 	return root.Find(dir)
 }
 
-// A warm-up of a new clone or of a running server only adds a full Gradle import. A new worktree
+// A warm-up of a new clone or of an open worktree only adds a full Gradle import. A new worktree
 // gets the caches of its main worktree, so its warm-up needs no full import.
 func runWarmup() error {
 	rootPath, err := findRoot()
@@ -128,26 +132,26 @@ func runWarmup() error {
 		return err
 	}
 	defer lock.Close()
-	// A client can start the server during the wait for the lock.
+	// A client can open the worktree during the wait for the lock.
 	if server.Opened(cacheDir) {
 		return nil
 	}
-	client, projects, err := connect(rootPath)
+	client, workspace, err := connect(rootPath)
 	if err != nil {
 		return err
 	}
-	return warmup.Run(client, rootPath, projects, warmupReadyTimeout, client.Initialized)
+	return warmup.Run(client, workspace, warmupReadyTimeout, client.Initialized)
 }
 
-// connect returns a client of the server and the projects for its initialize request.
-func connect(rootPath string) (*server.Client, []lsp.Project, error) {
+// connect returns a client of the server and the content of its initialize request.
+func connect(rootPath string) (*server.Client, lsp.Workspace, error) {
 	read, err := properties.Read(rootPath)
 	if err != nil {
-		return nil, nil, err
+		return nil, lsp.Workspace{}, err
 	}
 	worktree, err := server.OpenWorktree(rootPath)
 	if err != nil {
-		return nil, nil, err
+		return nil, lsp.Workspace{}, err
 	}
 	defer worktree.Close()
 	cacheDir := worktree.CacheDir
@@ -161,12 +165,12 @@ func connect(rootPath string) (*server.Client, []lsp.Project, error) {
 		// exits at the open.
 		fmt.Fprintf(os.Stderr, "kotlin-lsp-android: seed: start failed with the cloned index, starting with an empty index: %v\n", err)
 		if removeErr := os.RemoveAll(clonedIndex); removeErr != nil {
-			return nil, nil, errors.Join(err, removeErr)
+			return nil, lsp.Workspace{}, errors.Join(err, removeErr)
 		}
 		client, err = worktree.Connect(read)
 	}
 	if err != nil {
-		return nil, nil, err
+		return nil, lsp.Workspace{}, err
 	}
 	if err := client.StartWatch(); err != nil {
 		fmt.Fprintf(os.Stderr, "kotlin-lsp-android: idle stop: %v\n", err)
@@ -174,8 +178,12 @@ func connect(rootPath string) (*server.Client, []lsp.Project, error) {
 	if err := download.Start(cacheDir); err != nil {
 		fmt.Fprintf(os.Stderr, "kotlin-lsp-android: download sources: %v\n", err)
 	}
-	// Under the lock of the worktree: a later variant has no R jars yet.
-	return client, sources.Projects(rootPath, cacheDir, read.JavaHome), nil
+	return client, lsp.Workspace{
+		Root: rootPath,
+		// Under the lock of the worktree: a later variant has no R jars yet.
+		Projects:    sources.Projects(rootPath, cacheDir, read.JavaHome),
+		IndexSource: seed.IndexSource(rootPath, cacheDir, client),
+	}, nil
 }
 
 // prepare makes the files that the first import of the worktree reads. It returns the index folder
@@ -186,7 +194,8 @@ func prepare(worktree *server.Worktree, read properties.Properties) (clonedIndex
 	if err := sources.PrepareMissing(worktree.Root, worktree.CacheDir, read.JavaHome); err != nil {
 		fmt.Fprintf(os.Stderr, "kotlin-lsp-android: library sources: %v\n", err)
 	}
-	if !copied {
+	// A shared server copies the index itself, see lsp.Workspace.
+	if !copied || read.SharedServer {
 		return ""
 	}
 	return seed.CloneIndex(worktree, read)

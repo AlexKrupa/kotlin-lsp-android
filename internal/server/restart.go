@@ -53,7 +53,7 @@ func serverDirs(cacheRoot string) []string {
 // stopLocked holds the lock of the server, so that a client that reconnects at once starts its
 // server only after the old one released the index.
 func stopLocked(serverDir string) (roots []string, stopped bool, err error) {
-	lock, err := lockFolder(serverDir)
+	lock, err := lockFolder(serverDir, syscall.LOCK_EX)
 	if err != nil {
 		return nil, false, err
 	}
@@ -70,17 +70,7 @@ func stopWithWatch(serverDir string) (stopped bool, err error) {
 	if err := stopWatch(serverDir); err != nil {
 		return false, err
 	}
-	pid := runningPID(serverDir, pidFileName)
-	if pid == 0 {
-		return false, nil
-	}
-	if err := terminate(pid); err != nil {
-		return false, fmt.Errorf("stop server %d: %w", pid, err)
-	}
-	if err := waitForExit(serverDir); err != nil {
-		return false, err
-	}
-	return true, nil
+	return stop(serverDir)
 }
 
 // runningPID returns 0 if the process ID in the file is of an ended or an unrelated process. The

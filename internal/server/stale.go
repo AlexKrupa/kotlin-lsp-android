@@ -10,7 +10,6 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/AlexKrupa/kotlin-lsp-android/internal/lockfile"
 	"github.com/AlexKrupa/kotlin-lsp-android/internal/root"
 )
 
@@ -67,7 +66,6 @@ func removeUnused(cacheRoot, workspaces string) sweepResult {
 	return removeUnusedIndexes(cacheRoot, workspaces)
 }
 
-// removeUnusedIndexes removes each folder of workspaces that no cache folder refers to.
 func removeUnusedIndexes(cacheRoot, workspaces string) sweepResult {
 	indexEntries, err := os.ReadDir(workspaces)
 	if errors.Is(err, fs.ErrNotExist) {
@@ -86,8 +84,9 @@ func removeUnusedIndexes(cacheRoot, workspaces string) sweepResult {
 	for _, entry := range cacheEntries {
 		cacheDir := filepath.Join(cacheRoot, entry.Name())
 		indexDir, found := RecordedIndexDir(cacheDir)
-		// An older binary releases the lock before its server logs the index folder.
-		if !found && legacyRuns(cacheDir) {
+		// A client can end before the record of its index folder, and the server keeps the folder. An older
+		// binary releases the lock before its server logs the index folder.
+		if !found && (Opened(cacheDir) || legacyRuns(cacheDir)) {
 			return busy
 		}
 		used[indexDir] = true
@@ -111,7 +110,35 @@ func exists(path string) bool {
 	return err == nil
 }
 
+// removeIfStale keeps a worktree of a running server. removeClosed removes it.
 func removeIfStale(cacheDir string) {
+	removeIfUnused(cacheDir, func() bool {
+		_, opened := indexServer(cacheDir)
+		return !opened && !legacyRuns(cacheDir)
+	})
+}
+
+// removeClosed removes the deleted worktrees of a running server. The server closes the files of an
+// index only after the last client of the worktree disconnects. Thus a worktree goes away at its
+// second check in a row with no client. closedBefore is the result of the last check.
+func removeClosed(serverDir string, closedBefore []string) (closed []string) {
+	for _, cacheDir := range worktreesOf(serverDir) {
+		removeIfUnused(cacheDir, func() bool {
+			clients, err := lockClients(cacheDir, syscall.LOCK_EX|syscall.LOCK_NB)
+			if err != nil {
+				return false
+			}
+			clients.Close()
+			closed = append(closed, cacheDir)
+			return slices.Contains(closedBefore, cacheDir)
+		})
+	}
+	return closed
+}
+
+// removeIfUnused removes the cache folder and the index of a root that no longer exists. It calls
+// unused under the lock of the worktree, so that no client connects after the check.
+func removeIfUnused(cacheDir string, unused func() bool) {
 	// A cache folder of an older version has no root file.
 	content, err := os.ReadFile(filepath.Join(cacheDir, rootFileName))
 	if err != nil {
@@ -125,7 +152,7 @@ func removeIfStale(cacheDir string) {
 	if !rootGone(rootPath) {
 		return
 	}
-	lock, err := lockfile.Lock(filepath.Join(cacheDir, "lock"), syscall.LOCK_EX|syscall.LOCK_NB)
+	lock, err := lockFolder(cacheDir, syscall.LOCK_EX|syscall.LOCK_NB)
 	if errors.Is(err, syscall.EWOULDBLOCK) {
 		return
 	}
@@ -134,8 +161,7 @@ func removeIfStale(cacheDir string) {
 		return
 	}
 	defer lock.Close()
-	// Under the lock, so that no server starts after the check.
-	if Opened(cacheDir) || legacyRuns(cacheDir) {
+	if !unused() {
 		return
 	}
 
@@ -154,7 +180,6 @@ func removeIfStale(cacheDir string) {
 	fmt.Fprintf(os.Stderr, "kotlin-lsp-android: remove stale cache: removed %s of %s\n", cacheDir, rootPath)
 }
 
-// rootsOf returns the root paths of the worktrees of the server.
 func rootsOf(serverDir string) []string {
 	var roots []string
 	for _, cacheDir := range worktreesOf(serverDir) {
@@ -165,10 +190,10 @@ func rootsOf(serverDir string) []string {
 	return roots
 }
 
-// rootsGone reports whether no root of the server exists.
+// rootsGone reports whether no root of the server exists. removeClosed can have removed the records of
+// all roots.
 func rootsGone(serverDir string) bool {
-	roots := rootsOf(serverDir)
-	return len(roots) > 0 && !slices.ContainsFunc(roots, func(rootPath string) bool { return !rootGone(rootPath) })
+	return !slices.ContainsFunc(rootsOf(serverDir), func(rootPath string) bool { return !rootGone(rootPath) })
 }
 
 func rootGone(rootPath string) bool {

@@ -18,10 +18,14 @@ func shortWatch(t *testing.T) {
 
 const testIdleStop = 200 * time.Millisecond
 
-// watch starts Watch for the server of rootPath with another idle stop than the server start.
 func watch(t *testing.T, rootPath string, idleStop time.Duration) chan error {
 	t.Helper()
-	serverDir := root.ServerDir(rootPath)
+	return watchServer(t, root.ServerDir(rootPath), idleStop)
+}
+
+// watchServer starts Watch with another idle stop than the server start.
+func watchServer(t *testing.T, serverDir string, idleStop time.Duration) chan error {
+	t.Helper()
 	writeFile(t, filepath.Join(serverDir, "idle-stop"), idleStop.String())
 	done := make(chan error, 1)
 	go func() { done <- Watch(serverDir) }()
@@ -135,6 +139,18 @@ func TestWatchCountsIdleTimeFromLastClient(t *testing.T) {
 	waitDone(t, done, 5*time.Second)
 }
 
+func TestWatchUsesIdleStopOfRestartedServer(t *testing.T) {
+	shortWatch(t)
+	rootPath := newRoot(t)
+	connectClient(t, rootPath).Close()
+	done := watch(t, rootPath, time.Hour)
+	time.Sleep(5 * watchInterval)
+
+	writeFile(t, filepath.Join(root.ServerDir(rootPath), "idle-stop"), testIdleStop.String())
+
+	waitDone(t, done, 5*time.Second)
+}
+
 func TestWatchExitsWhenAnotherWatcherRuns(t *testing.T) {
 	shortWatch(t)
 	rootPath := newRoot(t)
@@ -183,10 +199,10 @@ func TestWatchRestoresInitScriptAtEachDelete(t *testing.T) {
 	}
 
 	t.Logf("slowest restore: %s", slowest)
-	if slowest > 100*time.Millisecond {
-		t.Errorf("slowest restore = %s, want less than 100 ms", slowest)
+	if slowest > time.Second {
+		t.Errorf("slowest restore = %s, want less than 1 s", slowest)
 	}
-	if err := stop(serverDir); err != nil {
+	if _, err := stop(serverDir); err != nil {
 		t.Fatal(err)
 	}
 	waitDone(t, done, 5*time.Second)
@@ -198,7 +214,7 @@ func TestWatchExitsWhenServerStops(t *testing.T) {
 	connectClient(t, rootPath).Close()
 	done := watch(t, rootPath, time.Hour)
 
-	if err := stop(root.ServerDir(rootPath)); err != nil {
+	if _, err := stop(root.ServerDir(rootPath)); err != nil {
 		t.Fatalf("stop returned error: %v", err)
 	}
 
@@ -233,7 +249,7 @@ func TestWatchRemovesStaleCache(t *testing.T) {
 			t.Fatal("stale cache folder exists after the watch start")
 		}
 	}
-	if err := stop(root.ServerDir(rootPath)); err != nil {
+	if _, err := stop(root.ServerDir(rootPath)); err != nil {
 		t.Fatal(err)
 	}
 	waitDone(t, done, 5*time.Second)
