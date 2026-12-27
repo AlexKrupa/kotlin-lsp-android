@@ -16,6 +16,8 @@ import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertNotEquals
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
+import org.junit.jupiter.params.ParameterizedTest
+import org.junit.jupiter.params.provider.ValueSource
 
 class RClassesTest : FixtureBuildTest() {
 
@@ -240,8 +242,9 @@ class RClassesTest : FixtureBuildTest() {
         assertFalse("androidTest" in modules().getValue(":e2e"))
     }
 
-    @Test
-    fun givesDynamicFeatureAndTestModulesToImport() {
+    @ParameterizedTest
+    @ValueSource(strings = ["9.7.0", "9.9.4"])
+    fun givesDynamicFeatureAndTestModulesToImport(gradleVersion: String) {
         val projectDir = copyFixture("resources")
         // Code of a build that runs after the init script must see no library.
         File(projectDir, "build.gradle.kts").appendText(
@@ -255,7 +258,7 @@ class RClassesTest : FixtureBuildTest() {
             """.trimIndent()
         )
 
-        val result = runImport(projectDir, outputDir)
+        val result = runImport(projectDir, outputDir, gradleVersion = gradleVersion)
 
         assertEquals(
             listOf("library :e2e [debug]", "library :feature [debug, release]", "library :lib [debug, release]"),

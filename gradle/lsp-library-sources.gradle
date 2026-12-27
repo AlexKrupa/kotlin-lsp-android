@@ -1,7 +1,9 @@
 import groovy.json.JsonOutput
 import groovy.json.JsonSlurper
 import groovy.transform.Field
+import java.lang.reflect.InvocationHandler
 import java.lang.reflect.InvocationTargetException
+import java.lang.reflect.Proxy
 import java.nio.channels.FileChannel
 import java.nio.channels.OverlappingFileLockException
 import java.nio.charset.StandardCharsets
@@ -888,16 +890,26 @@ void addLibraryPlugin(Project project, String pluginId) {
     internalApis.call(
         product: "Gradle ${project.gradle.gradleVersion}",
         lost: LOST_WITH_SKIPPED_MODULES,
-        api: 'DefaultPluginManager.idMappings',
+        api: 'DefaultPluginManager',
     ) {
         def manager = project.pluginManager
-        def field = manager.class.classLoader.loadClass('org.gradle.api.internal.plugins.DefaultPluginManager').getDeclaredField('idMappings')
-        field.accessible = true
-        def mappings = field.get(manager)
+        def loader = manager.class.classLoader
+        def managerType = loader.loadClass('org.gradle.api.internal.plugins.DefaultPluginManager')
+        // `hasPlugin` reads `idMappings` in Gradle 9.7 and `plugins` in Gradle 9.9.
+        def (plugins, mappings) = ['plugins', 'idMappings'].collect {
+            def field = managerType.getDeclaredField(it)
+            field.accessible = true
+            field.get(manager)
+        }
+        def ownId = mappings.keySet().find { it.id == pluginId }
+        def own = plugins.find { it.value.isAlsoKnownAs(ownId) }
+        def implementation = own.value
+        own.value = Proxy.newProxyInstance(loader, [loader.loadClass('org.gradle.api.internal.plugins.PluginImplementation')] as Class[], { proxy, method, arguments ->
+            method.name == 'isAlsoKnownAs' && arguments[0].id == 'com.android.library' ? true : method.invoke(implementation, arguments)
+        } as InvocationHandler)
         // The call adds the key.
-        manager.hasPlugin('com.android.library')
-        def ownPlugin = mappings.find { it.key.id == pluginId }.value
-        mappings.put(mappings.keySet().find { it.id == 'com.android.library' }, ownPlugin)
+        manager.pluginsForId('com.android.library')
+        mappings.put(mappings.keySet().find { it.id == 'com.android.library' }, mappings[ownId])
         if (!manager.hasPlugin('com.android.library') || !project.plugins.hasPlugin('com.android.library')) {
             throw new LspWrongResult('The plugin ID has no effect')
         }

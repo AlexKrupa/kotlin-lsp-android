@@ -72,6 +72,7 @@ abstract class FixtureBuildTest {
         outputDir: File,
         tasks: List<String> = emptyList(),
         script: File = initScript,
+        gradleVersion: String = this.gradleVersion,
     ): BuildResult {
         val pluginScript = File(tempDir, "import-plugin.gradle")
         pluginScript.writeText(
@@ -98,6 +99,7 @@ abstract class FixtureBuildTest {
             outputDir,
             // An import has no configuration cache.
             arguments = tasks + "--no-configuration-cache",
+            gradleVersion = gradleVersion,
             script = pluginScript,
             tasks = listOf("-I", script.absolutePath, "prepareKotlinIdeaImport"),
         )
