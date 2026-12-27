@@ -24,15 +24,16 @@ func WriteErrorMessage(w io.Writer, text string) error {
 	return WriteMessage(w, body)
 }
 
-// kotlin-lsp sends this notification only to the client whose initialize started the import.
+// kotlin-lsp sends this notification only to the client of the workspace that is connected for the
+// longest time, also if the initialize request of another client started the import.
 const importStateMethod = "intellij/workspaceImportState"
 
-// ImportFailed reports whether body is the message of kotlin-lsp about the end of an import whose
-// Gradle part failed.
-func ImportFailed(body []byte) bool {
+// ImportEnd reports whether body is the message of kotlin-lsp about the end of a Gradle import, and
+// whether the import failed.
+func ImportEnd(body []byte) (failed, found bool) {
 	// Most messages are responses, some of them large. The search skips their decode.
 	if !bytes.Contains(body, []byte(importStateMethod)) {
-		return false
+		return false, false
 	}
 	var message struct {
 		Method string `json:"method"`
@@ -45,15 +46,25 @@ func ImportFailed(body []byte) bool {
 		} `json:"params"`
 	}
 	if err := json.Unmarshal(body, &message); err != nil {
-		return false
+		return false, false
 	}
-	if message.Method != importStateMethod || message.Params.Phase != "FINISHED" {
-		return false
+	if message.Method != importStateMethod {
+		return false, false
+	}
+	// The server also sends IN_PROGRESS, and CANCELLED before the start of a newer import.
+	switch message.Params.Phase {
+	case "FAILED":
+		// An error of the whole import. The folders have no result.
+		return true, true
+	case "FINISHED":
+	default:
+		return false, false
 	}
 	for _, folder := range message.Params.Folders {
-		if folder.Tool == "gradle" && folder.Status == "FAILED" {
-			return true
+		if folder.Tool == "gradle" {
+			found = true
+			failed = failed || folder.Status == "FAILED"
 		}
 	}
-	return false
+	return failed, found
 }

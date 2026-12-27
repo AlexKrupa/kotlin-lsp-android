@@ -9,7 +9,6 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
-	"time"
 
 	"github.com/AlexKrupa/kotlin-lsp-android/internal/download"
 	"github.com/AlexKrupa/kotlin-lsp-android/internal/lsp"
@@ -27,9 +26,6 @@ import (
 
 // serverClosedExitCode tells the Neovim plugin to start the client again.
 const serverClosedExitCode = 3
-
-// The first import after a kotlin-lsp update builds the index again, which takes minutes.
-const warmupReadyTimeout = 30 * time.Minute
 
 func main() {
 	err := run()
@@ -84,7 +80,15 @@ func run() error {
 	}
 	failures := make(chan struct{}, 1)
 	go reimport.Run(rootPath, sources.WorkspaceFile(root.CacheDir(rootPath)), failures)
-	return proxy.Run(os.Stdin, os.Stdout, client, workspace, failures, client.Initialized)
+	return proxy.Run(os.Stdin, os.Stdout, client, workspace, client.Initialized, func(failed bool) {
+		client.Imported(failed)
+		if failed {
+			select {
+			case failures <- struct{}{}:
+			default:
+			}
+		}
+	})
 }
 
 // The clients start the new servers.
@@ -140,7 +144,7 @@ func runWarmup() error {
 	if err != nil {
 		return err
 	}
-	return warmup.Run(client, workspace, warmupReadyTimeout, client.Initialized)
+	return warmup.Run(client, workspace)
 }
 
 // connect returns a client of the server and the content of its initialize request.

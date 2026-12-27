@@ -8,11 +8,14 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"time"
 
+	"github.com/AlexKrupa/kotlin-lsp-android/internal/lsp"
 	"github.com/AlexKrupa/kotlin-lsp-android/internal/properties"
 	"github.com/AlexKrupa/kotlin-lsp-android/internal/root"
 	"github.com/AlexKrupa/kotlin-lsp-android/internal/server"
 	"github.com/AlexKrupa/kotlin-lsp-android/internal/sources"
+	"github.com/AlexKrupa/kotlin-lsp-android/internal/warmup"
 )
 
 func List(cacheDir string) ([]string, error) {
@@ -35,7 +38,9 @@ func List(cacheDir string) ([]string, error) {
 	return slices.Compact(names), nil
 }
 
-// Set stops the server also when the refresh fails, so that the next import applies the variant.
+// Set saves the variant and runs Gradle for it. If the server of the last client runs, a short client
+// gives it the new variant, also after a failed Gradle run. The other clients of the root stay
+// connected and get the new variant from the import of the short client.
 func Set(rootPath, name string) error {
 	names, err := List(root.CacheDir(rootPath))
 	if err != nil {
@@ -59,5 +64,27 @@ func Set(rootPath, name string) error {
 		return fmt.Errorf("write %s: %w", variantPath, err)
 	}
 	prepareErr := sources.Prepare(rootPath, worktree.CacheDir, read.JavaHome)
-	return errors.Join(prepareErr, worktree.StopServer(read))
+	if !server.Opened(worktree.CacheDir) {
+		return prepareErr
+	}
+	client, err := worktree.Connect(read)
+	if err != nil {
+		return errors.Join(prepareErr, err)
+	}
+	// The server can stop just before Connect, which then starts a new one.
+	if err := client.StartWatch(); err != nil {
+		fmt.Fprintf(os.Stderr, "kotlin-lsp-android: idle stop: %v\n", err)
+	}
+	workspace := lsp.Workspace{Root: rootPath, Projects: sources.Projects(rootPath, worktree.CacheDir, read.JavaHome)}
+	// Other clients of the root can start during the import.
+	worktree.Close()
+	if client.StartsImport {
+		return errors.Join(prepareErr, warmup.Import(client, workspace))
+	}
+	if err := warmup.Run(client, workspace); err != nil {
+		return errors.Join(prepareErr, err)
+	}
+	// The result of the last import, which had the same settings.
+	_, importErr := client.ImportEnded(time.Time{})
+	return errors.Join(prepareErr, importErr)
 }

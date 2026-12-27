@@ -27,12 +27,12 @@ end
 ---@param root string
 ---@param name string
 local function set(root, name)
-  -- `variant set` stops the server, also when it fails. `cmd` in `init.lua` starts the clients again.
-  vim.notify(('All Neovim instances of %s reconnect to a new server.'):format(root))
+  -- The command ends when the connected clients have the new variant.
   run({ 'set', name }, root, vim.schedule_wrap(function(result)
     if result.code ~= 0 then
-      notify_error(result)
+      return notify_error(result)
     end
+    vim.notify(('The Android variant of %s is %s.'):format(root, name))
   end))
 end
 
@@ -66,7 +66,7 @@ function M.setup(get_last_root, proxy)
     end)
   end, {
     nargs = '?',
-    desc = 'List or set the Android build variant of the kotlin-lsp server',
+    desc = 'List or set the Android build variant of the project',
     complete = function(prefix)
       local root = find_root()
       if not root then

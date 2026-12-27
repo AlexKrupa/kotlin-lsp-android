@@ -1,6 +1,7 @@
 package server
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -10,6 +11,7 @@ import (
 	"strconv"
 	"strings"
 	"syscall"
+	"time"
 
 	"github.com/AlexKrupa/kotlin-lsp-android/internal/atomicfile"
 	"github.com/AlexKrupa/kotlin-lsp-android/internal/environment"
@@ -28,10 +30,17 @@ const (
 	// The key and the process ID of the last server that opened the index only to copy it for another
 	// worktree.
 	copyServerFileName = "copy-server"
-	// The settings that the last client sent to the server.
+	// The settings of the last client, which it sends in the initialize request.
 	settingsFileName = "settings"
 	// The index folder of kotlin-lsp for the root.
 	indexFileName = "index"
+	// The result of the last Gradle import of the server.
+	importFileName = "import"
+)
+
+const (
+	importSucceeded = "succeeded"
+	importFailed    = "failed"
 )
 
 // Java takes the heap only when it needs it. The 2 GB of Homebrew are for the code of one worktree.
@@ -138,38 +147,39 @@ func (worktree *Worktree) connect(read properties.Properties) (*Client, error) {
 	if err != nil {
 		return nil, err
 	}
-	settings, err := json.Marshal(environment.Worktree(worktree.CacheDir, read.JavaHome))
-	if err != nil {
-		return nil, errors.Join(err, conn.Close())
-	}
-	client := &Client{Conn: conn, cacheDir: worktree.CacheDir, serverDir: serverDir, settings: string(settings)}
-	if err := client.join(); err != nil {
+	client := &Client{Conn: conn, cacheDir: worktree.CacheDir, serverDir: serverDir}
+	if err := client.join(environment.Worktree(worktree.CacheDir, read.JavaHome)); err != nil {
 		return nil, errors.Join(err, client.Close())
 	}
 	return client, nil
-}
-
-// StopServer stops the server of the worktree if it runs.
-func (worktree *Worktree) StopServer(read properties.Properties) error {
-	_, err := stop(pickServer(worktree.Root, read))
-	return err
 }
 
 // Client is a connection to a server. It holds a shared lock on the clients files of the server and of
 // the worktree until it closes or the process ends, so that Watch sees each connected client.
 type Client struct {
 	net.Conn
+	// StartsImport means that the settings are different from the settings of the last client of the
+	// worktree. kotlin-lsp then starts an import.
+	StartsImport    bool
 	cacheDir        string
 	serverDir       string
 	pid             int
-	settings        string
 	serverClients   *os.File
 	worktreeClients *os.File
 	starts          *os.File
 }
 
-func (client *Client) join() error {
-	var err error
+func (client *Client) join(settings map[string]string) error {
+	encoded, err := json.Marshal(settings)
+	if err != nil {
+		return err
+	}
+	settingsPath := filepath.Join(client.cacheDir, settingsFileName)
+	last, err := os.ReadFile(settingsPath)
+	client.StartsImport = err != nil || !bytes.Equal(last, encoded)
+	if err := atomicfile.Write(settingsPath, encoded); err != nil {
+		return err
+	}
 	if client.pid, err = readPID(client.serverDir); err != nil {
 		return err
 	}
@@ -201,9 +211,6 @@ func (client *Client) Initialized(response []byte) error {
 }
 
 func (client *Client) recordResponse(response []byte) error {
-	if err := writeRecord(client.cacheDir, settingsFileName, client.settings); err != nil {
-		return err
-	}
 	indexDir, found := lsp.IndexDir(response)
 	if !found {
 		// The starts lock stays, so that no process removes the index as unused.
@@ -230,11 +237,34 @@ func (client *Client) stopServer() error {
 	return err
 }
 
-// StartsImport reports whether the settings of the client are different from the settings of the last
-// client of the worktree. kotlin-lsp then starts an import. Call it before Initialized.
-func (client *Client) StartsImport() bool {
-	sent, err := os.ReadFile(filepath.Join(client.cacheDir, settingsFileName))
-	return err != nil || string(sent) != client.settings
+// Imported saves the result of a Gradle import, because the server tells it to only one client of the
+// worktree.
+func (client *Client) Imported(failed bool) {
+	result := importSucceeded
+	if failed {
+		result = importFailed
+	}
+	if err := atomicfile.Write(filepath.Join(client.cacheDir, importFileName), []byte(result)); err != nil {
+		fmt.Fprintf(os.Stderr, "kotlin-lsp-android: save the result of the import: %v\n", err)
+	}
+}
+
+// ImportEnded reports whether a Gradle import of the worktree ended after start. err is the failure of
+// the import.
+func (client *Client) ImportEnded(start time.Time) (ended bool, err error) {
+	path := filepath.Join(client.cacheDir, importFileName)
+	info, err := os.Stat(path)
+	if err != nil || info.ModTime().Before(start) {
+		return false, nil
+	}
+	result, err := os.ReadFile(path)
+	if err != nil {
+		return false, nil
+	}
+	if string(result) == importFailed {
+		return true, fmt.Errorf("the Gradle import of the server failed, see %s", filepath.Join(client.serverDir, logFileName))
+	}
+	return true, nil
 }
 
 func (client *Client) Close() error {

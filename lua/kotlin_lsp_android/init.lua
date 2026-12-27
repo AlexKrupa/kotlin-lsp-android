@@ -118,7 +118,7 @@ local function has_contents(hover)
 end
 
 -- The proxy exits with this code when the server closes the connection, for example after
--- `variant set` in any Neovim instance.
+-- `kotlin-lsp restart` or a crash.
 local server_closed_exit_code = 3
 
 -- A server that crashes at each start would get a new Gradle import at each restart. Over the

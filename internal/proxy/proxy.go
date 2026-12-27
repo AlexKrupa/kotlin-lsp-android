@@ -16,19 +16,19 @@ import (
 // ErrServerClosed means that the server closed the connection before the client.
 var ErrServerClosed = errors.New("the server closed the connection")
 
-// Run copies messages between the client and the server. After a failed Gradle import, it sends
-// to failures without a wait. It calls check with the initialize response. If check fails, Run
-// sends the error to the client and ends.
-func Run(clientIn io.Reader, clientOut io.Writer, conn net.Conn, workspace lsp.Workspace, failures chan<- struct{}, check func(response []byte) error) error {
+// Run copies messages between the client and the server. It calls imported after each Gradle import
+// that the server reports to this client. It calls check with the initialize response. If check
+// fails, Run sends the error to the client and ends.
+func Run(clientIn io.Reader, clientOut io.Writer, conn net.Conn, workspace lsp.Workspace, check func(response []byte) error, imported func(failed bool)) error {
 	defer conn.Close()
 	done := make(chan error, 2)
 	initializeIDs := make(chan json.RawMessage, 1)
 	go func() { done <- copyToServer(clientIn, conn, workspace, initializeIDs) }()
-	go func() { done <- copyToClient(conn, clientOut, failures, initializeIDs, check) }()
+	go func() { done <- copyToClient(conn, clientOut, initializeIDs, check, imported) }()
 	return <-done
 }
 
-func copyToClient(conn net.Conn, clientOut io.Writer, failures chan<- struct{}, initializeIDs <-chan json.RawMessage, check func(response []byte) error) error {
+func copyToClient(conn net.Conn, clientOut io.Writer, initializeIDs <-chan json.RawMessage, check func(response []byte) error, imported func(failed bool)) error {
 	reader := bufio.NewReader(conn)
 	var initializeID json.RawMessage
 	checked := false
@@ -52,11 +52,8 @@ func copyToClient(conn net.Conn, clientOut io.Writer, failures chan<- struct{}, 
 				}
 			}
 		}
-		if lsp.ImportFailed(body) {
-			select {
-			case failures <- struct{}{}:
-			default:
-			}
+		if failed, found := lsp.ImportEnd(body); found {
+			imported(failed)
 		}
 		if err := lsp.WriteMessage(clientOut, body); err != nil {
 			return fmt.Errorf("send server message to client: %w", err)

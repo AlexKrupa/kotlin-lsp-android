@@ -43,6 +43,8 @@ func TestMain(m *testing.M) {
 
 func noCheck([]byte) error { return nil }
 
+func noImport(bool) {}
+
 // connect returns a client of a fake server in a new cache root, and the root of the client.
 func connect(t *testing.T) (client *server.Client, rootPath string) {
 	t.Helper()
@@ -73,7 +75,7 @@ func TestProxyRewritesInitializeAndCopiesBothWays(t *testing.T) {
 	projects := []lsp.Project{{Type: "gradle", Path: "file:///project", Env: map[string]string{"LSP_ANDROID_VARIANT": "debug"}}}
 	result := make(chan error, 1)
 	go func() {
-		result <- Run(clientIn, clientOut, conn, lsp.Workspace{Root: rootPath, Projects: projects}, make(chan struct{}, 1), noCheck)
+		result <- Run(clientIn, clientOut, conn, lsp.Workspace{Root: rootPath, Projects: projects}, noCheck, noImport)
 	}()
 	replies := bufio.NewReader(fromProxy)
 
@@ -129,7 +131,7 @@ func TestProxyGivesInitializeResponseToClient(t *testing.T) {
 	defer toProxy.Close()
 	fromProxy, clientOut := io.Pipe()
 	go func() {
-		_ = Run(clientIn, clientOut, conn, lsp.Workspace{Root: rootPath}, make(chan struct{}, 1), conn.Initialized)
+		_ = Run(clientIn, clientOut, conn, lsp.Workspace{Root: rootPath}, conn.Initialized, noImport)
 	}()
 
 	if err := lsp.WriteMessage(toProxy, []byte(`{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}`)); err != nil {
@@ -151,7 +153,7 @@ func TestProxyReportsServerClose(t *testing.T) {
 	defer toProxy.Close()
 	result := make(chan error, 1)
 	go func() {
-		result <- Run(clientIn, io.Discard, conn, lsp.Workspace{Root: rootPath}, make(chan struct{}, 1), noCheck)
+		result <- Run(clientIn, io.Discard, conn, lsp.Workspace{Root: rootPath}, noCheck, noImport)
 	}()
 
 	if _, err := server.StopAll(root.CacheRoot()); err != nil {
@@ -169,7 +171,7 @@ func TestProxyReportsServerCloseAfterCrashWithUnreadMessage(t *testing.T) {
 	defer toProxy.Close()
 	result := make(chan error, 1)
 	go func() {
-		result <- Run(clientIn, io.Discard, conn, lsp.Workspace{Root: rootPath}, make(chan struct{}, 1), noCheck)
+		result <- Run(clientIn, io.Discard, conn, lsp.Workspace{Root: rootPath}, noCheck, noImport)
 	}()
 	content, err := os.ReadFile(filepath.Join(root.ServerDir(rootPath), "pid"))
 	if err != nil {
@@ -199,12 +201,14 @@ func TestProxyReportsServerCloseAfterCrashWithUnreadMessage(t *testing.T) {
 	}
 }
 
-func TestProxySignalsFailedImportAndCopiesMessage(t *testing.T) {
+func TestProxyReportsFailedImportAndCopiesMessage(t *testing.T) {
 	conn, rootPath := connect(t)
 	clientIn, toProxy := io.Pipe()
 	fromProxy, clientOut := io.Pipe()
-	failures := make(chan struct{}, 1)
-	go func() { _ = Run(clientIn, clientOut, conn, lsp.Workspace{Root: rootPath}, failures, noCheck) }()
+	imports := make(chan bool, 1)
+	go func() {
+		_ = Run(clientIn, clientOut, conn, lsp.Workspace{Root: rootPath}, noCheck, func(failed bool) { imports <- failed })
+	}()
 	replies := bufio.NewReader(fromProxy)
 	if err := lsp.WriteMessage(toProxy, []byte(`{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}`)); err != nil {
 		t.Fatalf("write initialize: %v", err)
@@ -224,9 +228,12 @@ func TestProxySignalsFailedImportAndCopiesMessage(t *testing.T) {
 		t.Fatalf("client got %s, %v, want %s", reply, err, failure)
 	}
 	select {
-	case <-failures:
+	case failed := <-imports:
+		if !failed {
+			t.Fatal("the failed import is reported as successful")
+		}
 	default:
-		t.Fatal("no failure signal after the import error message")
+		t.Fatal("no report after the import error message")
 	}
 }
 
@@ -238,7 +245,7 @@ func TestProxyStopsAfterFailedCheck(t *testing.T) {
 	result := make(chan error, 1)
 	check := func([]byte) error { return errors.New("watcher") }
 	go func() {
-		result <- Run(clientIn, clientOut, conn, lsp.Workspace{Root: rootPath}, make(chan struct{}, 1), check)
+		result <- Run(clientIn, clientOut, conn, lsp.Workspace{Root: rootPath}, check, noImport)
 	}()
 
 	if err := lsp.WriteMessage(toProxy, []byte(`{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}`)); err != nil {

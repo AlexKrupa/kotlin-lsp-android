@@ -263,25 +263,6 @@ func TestOpenWorktreeWaitsForOtherProcess(t *testing.T) {
 	}
 }
 
-func TestStopServerEndsServer(t *testing.T) {
-	rootPath := newRoot(t)
-	connectClient(t, rootPath).Close()
-	worktree, err := OpenWorktree(rootPath)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer worktree.Close()
-
-	err = worktree.StopServer(testProperties)
-
-	if err != nil {
-		t.Fatalf("StopServer returned error: %v", err)
-	}
-	if serverRuns(rootPath) {
-		t.Fatal("server still listens")
-	}
-}
-
 func startsLocked(t *testing.T) bool {
 	t.Helper()
 	lock, err := lockServerStarts(root.CacheRoot(), syscall.LOCK_EX|syscall.LOCK_NB)

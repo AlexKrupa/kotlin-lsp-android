@@ -1,6 +1,6 @@
 // Package reimport makes kotlin-lsp import again after a failed Gradle import, when the files of
 // the root change. kotlin-lsp watches the build scripts only after an import that gave a model, and
-// it imports only for the first client of a workspace.
+// it imports only for the first client of a workspace or for changed settings.
 package reimport
 
 import (

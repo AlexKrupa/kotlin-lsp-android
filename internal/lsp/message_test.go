@@ -35,23 +35,32 @@ func TestWriteErrorMessageWritesShowMessageNotification(t *testing.T) {
 	}
 }
 
-func TestImportFailedFindsFailedGradleImport(t *testing.T) {
-	failure := `{"jsonrpc":"2.0","method":"intellij/workspaceImportState","params":{"phase":"FINISHED","folders":[{"folderUri":"file:///cache/library-sources/","tool":"json","status":"SUCCESS"},{"folderUri":"file:///project/","tool":"gradle","status":"FAILED","message":"Gradle sync failed"}]}}`
+func TestImportEndGivesResultOfGradleImport(t *testing.T) {
+	const jsonSuccess = `{"folderUri":"file:///cache/library-sources/","tool":"json","status":"SUCCESS"}`
+	for _, test := range []struct {
+		name, phase, folders string
+		failed, found        bool
+	}{
+		{"failure", "FINISHED", jsonSuccess + `,{"tool":"gradle","status":"FAILED","message":"Gradle sync failed"}`, true, true},
+		{"success", "FINISHED", `{"tool":"gradle","status":"SUCCESS"}`, false, true},
+		{"failure of the json project", "FINISHED", `{"tool":"gradle","status":"SUCCESS"},{"tool":"json","status":"FAILED"}`, false, true},
+		{"import of only the json project", "FINISHED", jsonSuccess, false, false},
+		{"error of the whole import", "FAILED", "", true, true},
+		{"start", "IN_PROGRESS", `{"tool":"gradle","status":"FAILED"}`, false, false},
+		{"start of a newer import", "CANCELLED", `{"tool":"gradle","status":"FAILED"}`, false, false},
+	} {
+		body := `{"jsonrpc":"2.0","method":"intellij/workspaceImportState","params":{"phase":"` + test.phase + `","folders":[` + test.folders + `]}}`
 
-	if !ImportFailed([]byte(failure)) {
-		t.Fatalf("ImportFailed(%s) = false, want true", failure)
+		if failed, found := ImportEnd([]byte(body)); failed != test.failed || found != test.found {
+			t.Errorf("%s: ImportEnd(%s) = %v, %v, want %v, %v", test.name, body, failed, found, test.failed, test.found)
+		}
 	}
 }
 
-func TestImportFailedIgnoresOtherMessages(t *testing.T) {
-	for _, body := range []string{
-		`{"jsonrpc":"2.0","method":"intellij/workspaceImportState","params":{"phase":"FINISHED","folders":[{"tool":"gradle","status":"SUCCESS"}]}}`,
-		`{"jsonrpc":"2.0","method":"intellij/workspaceImportState","params":{"phase":"FINISHED","folders":[{"tool":"gradle","status":"SUCCESS"},{"tool":"json","status":"FAILED"}]}}`,
-		`{"jsonrpc":"2.0","method":"intellij/workspaceImportState","params":{"phase":"STARTED","folders":[{"tool":"gradle","status":"FAILED"}]}}`,
-		`{"jsonrpc":"2.0","id":4,"result":{"contents":"intellij/workspaceImportState FAILED"}}`,
-	} {
-		if ImportFailed([]byte(body)) {
-			t.Errorf("ImportFailed(%s) = true, want false", body)
-		}
+func TestImportEndIgnoresOtherMessages(t *testing.T) {
+	body := `{"jsonrpc":"2.0","id":4,"result":{"contents":"intellij/workspaceImportState FAILED"}}`
+
+	if _, found := ImportEnd([]byte(body)); found {
+		t.Errorf("ImportEnd(%s) found an import, want none", body)
 	}
 }

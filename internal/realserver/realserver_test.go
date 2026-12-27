@@ -188,7 +188,7 @@ func TestRealServer(t *testing.T) {
 			linked.touch(t, "app/build.gradle.kts")
 			for _, client := range []*client{editor, linkedEditor} {
 				finished := client.waitForImport(t)
-				if lsp.ImportFailed(finished.body) {
+				if importFailed(finished) {
 					t.Errorf("round %d: import of %s failed: %s", roundIndex, client.project.root, finished.body)
 				}
 			}
@@ -221,6 +221,34 @@ func TestRealServer(t *testing.T) {
 			if strings.Contains(symbols, "Lib.kt") != search.found {
 				t.Errorf("symbols of onlyInLinked in %s = %s, want a symbol: %v", search.client.project.root, symbols, search.found)
 			}
+		}
+	})
+	t.Run("changes the variant of one worktree with connected clients", func(t *testing.T) {
+		record := linked.serverRecord(t)
+		// The command must not take the end of a running import for its own.
+		linked.touch(t, "app/build.gradle.kts")
+		time.Sleep(time.Second)
+
+		if output, err := linked.setVariant("demoDebug"); err != nil {
+			t.Fatalf("variant set: %v\n%s", err, output)
+		}
+
+		if got := linked.serverRecord(t); got != record {
+			t.Errorf("server = %s after the change, want %s", got, record)
+		}
+		assertContains(t, linkedEditor.definition(t, mainPath, "flavorName"), linked.root+"/app/src/demo/")
+		assertContains(t, linkedEditor.definition(t, mainPath, "R.string"), "/demoDebug/")
+		assertContains(t, editor.definition(t, mainPath, "flavorName"), project.root+"/app/src/prod/")
+		linkedEditor.skipMessages(t)
+		linked.touch(t, "app/build.gradle.kts")
+		if finished := linkedEditor.waitForImport(t); importFailed(finished) {
+			t.Fatalf("the next import failed: %s", finished.body)
+		}
+		linkedEditor.waitForIndexing(t, mainPath, "flavorName")
+		assertContains(t, linkedEditor.definition(t, mainPath, "flavorName"), linked.root+"/app/src/demo/")
+		// The same variant starts no import, so the command must not wait for one.
+		if output, err := linked.setVariant("demoDebug"); err != nil {
+			t.Fatalf("variant set with the same variant: %v\n%s", err, output)
 		}
 	})
 	// The shared server has the main index open.
@@ -263,18 +291,23 @@ func TestRealServer(t *testing.T) {
 		build := project.read(t, "app/build.gradle.kts")
 		project.write(t, "app/build.gradle.kts", `error("broken build")`)
 		editor := project.connect(t)
-		editor.waitFor(t, "failed import", func(message message) bool { return lsp.ImportFailed(message.body) })
+		editor.waitFor(t, "failed import", importFailed)
 		// The proxy compares the working tree with its state just after the failure.
 		time.Sleep(3 * time.Second)
 		assertContains(t, linkedEditor.definition(t, mainPath, "toUri()"), "/core-ktx-1.15.0-sources.jar!/")
+		if output, err := project.setVariant("demoDebug"); err == nil || !strings.Contains(output, "the Gradle import of the server failed") {
+			t.Errorf("variant set with a broken build: %v, want the error of the import\n%s", err, output)
+		}
+		editor.skipMessages(t)
 
 		project.write(t, "app/build.gradle.kts", build)
 
-		if finished := editor.waitForImport(t); lsp.ImportFailed(finished.body) {
+		if finished := editor.waitForImport(t); importFailed(finished) {
 			t.Fatalf("the import after the fix failed: %s", finished.body)
 		}
 		editor.open(t, mainPath)
-		assertContains(t, editor.definition(t, mainPath, "flavorName"), "/app/src/prod/")
+		editor.waitForIndexing(t, mainPath, "flavorName")
+		assertContains(t, editor.definition(t, mainPath, "flavorName"), "/app/src/demo/")
 	})
 }
 
@@ -444,6 +477,13 @@ func (project project) warmUp(t *testing.T) {
 	}
 }
 
+func (project project) setVariant(name string) (output string, err error) {
+	command := exec.Command(project.binary, "variant", "set", name)
+	command.Dir = project.root
+	printed, err := command.CombinedOutput()
+	return string(printed), err
+}
+
 func (project project) restart(t *testing.T) (output string) {
 	t.Helper()
 	printed, err := exec.Command(project.binary, "restart").CombinedOutput()
@@ -564,6 +604,11 @@ func (client *client) request(t *testing.T, method string, params map[string]any
 	return response.Result
 }
 
+func importFailed(message message) bool {
+	failed, _ := lsp.ImportEnd(message.body)
+	return failed
+}
+
 func (client *client) answer(t *testing.T, received message) {
 	t.Helper()
 	if received.Method != "" && received.ID != nil {
@@ -599,8 +644,8 @@ func (client *client) waitForReady(t *testing.T) {
 func (client *client) waitForImport(t *testing.T) message {
 	t.Helper()
 	return client.waitFor(t, "end of a Gradle import", func(message message) bool {
-		return message.Method == "intellij/workspaceImportState" && bytes.Contains(message.body, []byte(`"FINISHED"`)) &&
-			bytes.Contains(message.body, []byte(`"gradle"`))
+		_, found := lsp.ImportEnd(message.body)
+		return found
 	})
 }
 
@@ -615,9 +660,33 @@ func (client *client) open(t *testing.T, path string) {
 	}})
 }
 
+type location struct {
+	URI string `json:"uri"`
+}
+
+// waitForIndexing waits for a definition of the name, because the indexing of new files ends after the
+// import.
+func (client *client) waitForIndexing(t *testing.T, path, text string) {
+	t.Helper()
+	for deadline := time.Now().Add(30 * time.Second); len(client.definitions(t, path, text)) == 0; time.Sleep(200 * time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Fatalf("no definition of %q in %s", text, path)
+		}
+	}
+}
+
 // definition returns the URI of the only definition of the name at the start of the last match of
 // text.
 func (client *client) definition(t *testing.T, path, text string) string {
+	t.Helper()
+	locations := client.definitions(t, path, text)
+	if len(locations) != 1 {
+		t.Fatalf("definition of %q in %s = %v, want one location", text, path, locations)
+	}
+	return locations[0].URI
+}
+
+func (client *client) definitions(t *testing.T, path, text string) []location {
 	t.Helper()
 	content := client.project.read(t, path)
 	offset := strings.LastIndex(content, text)
@@ -632,13 +701,11 @@ func (client *client) definition(t *testing.T, path, text string) string {
 			"character": offset - strings.LastIndex(before, "\n") - 1,
 		},
 	})
-	var locations []struct {
-		URI string `json:"uri"`
+	var locations []location
+	if err := json.Unmarshal(result, &locations); err != nil {
+		t.Fatalf("definition of %q in %s = %s: %v", text, path, result, err)
 	}
-	if err := json.Unmarshal(result, &locations); err != nil || len(locations) != 1 {
-		t.Fatalf("definition of %q in %s = %s, want one location", text, path, result)
-	}
-	return locations[0].URI
+	return locations
 }
 
 func (client *client) diagnostics(t *testing.T, path string) string {

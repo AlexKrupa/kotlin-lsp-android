@@ -132,11 +132,16 @@ give a worktree its own server, set
 | `:AndroidVariant <name>` | Sets the variant. Completion lists the variants. |
 | `:AndroidVariant` | Shows a picker (`vim.ui.select`) with the variants. |
 | `kotlin-lsp variant list` | Prints the variants of the project in the current directory. |
-| `kotlin-lsp variant set <name>` | Saves the variant, runs Gradle for the library sources and the `R` jars, and stops the server. |
+| `kotlin-lsp variant set <name>` | Saves the variant and runs Gradle for the library sources and the `R` jars. If the server that the last client of the root used still runs, it also starts an import with the variant and waits for its end. The same variant again starts no import. |
 
-`:AndroidVariant` works in the root of the current buffer. `variant list` fails until the first
-Gradle run of the root ends. After `set`, the `kotlin_lsp` clients in Neovim reconnect to a new
-server with the same buffers. Other LSP clients lose the connection.
+`:AndroidVariant` works in the root of the current buffer and shows a message at the end of the
+change. `variant list` fails until the first Gradle run of the root ends. The server keeps running
+during `set`. All clients of the root stay connected and get the new variant. Other worktrees keep
+their variant.
+
+The variant also applies if the run for the library sources or the import fails. The command then
+shows the error, and kotlin-lsp imports again after the fix. A failed build of the `R` jars is no
+error: only the Gradle output of `kotlin-lsp variant set` shows it.
 
 ### Warm-up
 
@@ -238,11 +243,11 @@ task of the selected variant. The server then knows the opt-ins of `optIn` and o
 - After a `clean` or a new resource, the `R` class of an app changes only after a Gradle build of
   the app and the next server start. An import that changes the jar has no effect, because the
   server reads it only at its start.
-- The `R` class of a library changes only after `kotlin-lsp variant set`, or after a delete of the
-  cache folder of the root and `kotlin-lsp restart`.
+- The `R` class of a library changes only after `kotlin-lsp variant set` with the variant of the root
+  and `kotlin-lsp restart`. The first command builds the `R` jars, but the running server does not
+  read a changed jar again.
 - A new worktree gets the `R` jars and the variant of the main worktree. A branch with new
-  resources has an old `R` class until the next `kotlin-lsp variant set`, or a delete of the cache
-  folder of the root and `kotlin-lsp restart`.
+  resources has an old `R` class until these two commands.
 - After a change of the time of a build script, kotlin-lsp starts a full import, also with the
   same content. Examples are `sed -i` on all files or a `git checkout`. After an automatic import,
   the next burst of file writes, for example a mass edit, can start one more import. The binary
@@ -283,7 +288,7 @@ task of the selected variant. The server then knows the opt-ins of `optIn` and o
 | `make test` | Go tests with the race detector |
 | `make test-lua` | Neovim plugin tests, with no user configuration |
 | `make test-gradle` | Init script tests. `ANDROID_HOME` must be set |
-| `make test-server` | The binary with the installed `kotlin-lsp` server, in about 80 s. `ANDROID_HOME` must be set |
+| `make test-server` | The binary with the installed `kotlin-lsp` server, in about 100 s. `ANDROID_HOME` must be set |
 
 The repo relies on parts of kotlin-lsp that are not a stable API, for example log texts and
 notifications. Run `make test-server` after each update of kotlin-lsp. To test a version before you

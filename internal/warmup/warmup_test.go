@@ -52,15 +52,54 @@ func (server *fakeServer) send(body string) {
 	}
 }
 
-func run(conn net.Conn, root string, timeout time.Duration) chan error {
+// fakeClient is the client end of the connection. check is its Initialized.
+type fakeClient struct {
+	net.Conn
+	check   func([]byte) error
+	results chan bool
+}
+
+func (client fakeClient) Initialized(response []byte) error { return client.check(response) }
+
+func (client fakeClient) Imported(failed bool) { client.results <- failed }
+
+// ImportEnded gives the results of Imported. The test can add the result of another client.
+func (client fakeClient) ImportEnded(time.Time) (ended bool, err error) {
+	select {
+	case failed := <-client.results:
+		if failed {
+			return true, errors.New("failed import")
+		}
+		return true, nil
+	default:
+		return false, nil
+	}
+}
+
+func newClient(conn net.Conn) fakeClient {
+	return fakeClient{Conn: conn, check: func([]byte) error { return nil }, results: make(chan bool, 1)}
+}
+
+func run(conn net.Conn, root string) chan error {
 	done := make(chan error, 1)
-	go func() { done <- Run(conn, lsp.Workspace{Root: root}, timeout, func([]byte) error { return nil }) }()
+	go func() { done <- Run(newClient(conn), lsp.Workspace{Root: root}) }()
 	return done
+}
+
+func waitFor(t *testing.T, done chan error) error {
+	t.Helper()
+	select {
+	case err := <-done:
+		return err
+	case <-time.After(5 * time.Second):
+		t.Fatal("no end after 5 s")
+		return nil
+	}
 }
 
 func TestRunInitializesRootAndWaitsForReady(t *testing.T) {
 	server, conn := newFakeServer(t)
-	done := run(conn, "/src/app", time.Minute)
+	done := run(conn, "/src/app")
 
 	initialize := server.read()
 	server.send(`{"jsonrpc":"2.0","id":"create-1","method":"window/workDoneProgress/create","params":{"token":"t"}}`)
@@ -90,7 +129,7 @@ func TestRunInitializesRootAndWaitsForReady(t *testing.T) {
 
 func TestRunAnswersConfigurationWithOneResultForEachItem(t *testing.T) {
 	server, conn := newFakeServer(t)
-	run(conn, "/src/app", time.Minute)
+	run(conn, "/src/app")
 	server.read()
 
 	server.send(`{"jsonrpc":"2.0","id":7,"method":"workspace/configuration","params":{"items":[{},{}]}}`)
@@ -102,7 +141,10 @@ func TestRunAnswersConfigurationWithOneResultForEachItem(t *testing.T) {
 
 func TestRunFailsAfterTimeout(t *testing.T) {
 	server, conn := newFakeServer(t)
-	done := run(conn, "/src/app", 200*time.Millisecond)
+	defaultTimeout := readyTimeout
+	readyTimeout = 200 * time.Millisecond
+	t.Cleanup(func() { readyTimeout = defaultTimeout })
+	done := run(conn, "/src/app")
 	server.read()
 
 	select {
@@ -118,8 +160,9 @@ func TestRunFailsAfterTimeout(t *testing.T) {
 func TestRunFailsAfterFailedCheck(t *testing.T) {
 	server, conn := newFakeServer(t)
 	done := make(chan error, 1)
-	check := func([]byte) error { return errors.New("watcher") }
-	go func() { done <- Run(conn, lsp.Workspace{Root: "/src/app"}, time.Minute, check) }()
+	client := newClient(conn)
+	client.check = func([]byte) error { return errors.New("watcher") }
+	go func() { done <- Run(client, lsp.Workspace{Root: "/src/app"}) }()
 	server.read()
 
 	server.send(`{"jsonrpc":"2.0","id":1,"result":{"capabilities":{}}}`)
@@ -134,6 +177,76 @@ func TestRunFailsAfterFailedCheck(t *testing.T) {
 	}
 	if body, err := lsp.ReadMessage(server.reader); err == nil {
 		t.Fatalf("Run sent %s after the failed check, want no message", body)
+	}
+}
+
+const readyMessage = `{"jsonrpc":"2.0","method":"intellij/ready-for-test","params":{}}`
+
+// openForImport returns the server and the client of an Import that is ready.
+func openForImport(t *testing.T) (*fakeServer, fakeClient, chan error) {
+	t.Helper()
+	server, conn := newFakeServer(t)
+	client := newClient(conn)
+	done := make(chan error, 1)
+	go func() { done <- Import(client, lsp.Workspace{Root: "/src/app"}) }()
+	server.read()
+	server.send(`{"jsonrpc":"2.0","id":1,"result":{"capabilities":{}}}`)
+	server.read()
+	server.send(readyMessage)
+	return server, client, done
+}
+
+func TestImportWaitsForResultOfOtherClient(t *testing.T) {
+	for _, failed := range []bool{false, true} {
+		_, client, done := openForImport(t)
+		select {
+		case err := <-done:
+			t.Fatalf("Import returned %v before the end of the import", err)
+		case <-time.After(3 * importPollInterval):
+		}
+
+		client.results <- failed
+
+		if err := waitFor(t, done); (err != nil) != failed {
+			t.Errorf("Import returned %v after an import with the failure %v", err, failed)
+		}
+	}
+}
+
+func TestImportWaitsForIndexing(t *testing.T) {
+	server, client, done := openForImport(t)
+	server.send(`{"jsonrpc":"2.0","method":"$/progress","params":{"token":"t","value":{"kind":"begin","title":"Indexing"}}}`)
+
+	client.results <- false
+
+	select {
+	case err := <-done:
+		t.Fatalf("Import returned %v during the indexing", err)
+	case <-time.After(5 * importPollInterval):
+	}
+	server.send(`{"jsonrpc":"2.0","method":"$/progress","params":{"token":"t","value":{"kind":"end"}}}`)
+	if err := waitFor(t, done); err != nil {
+		t.Fatalf("Import returned error: %v", err)
+	}
+}
+
+func TestImportGetsResultFromItsOwnConnection(t *testing.T) {
+	server, _, done := openForImport(t)
+
+	server.send(`{"jsonrpc":"2.0","method":"intellij/workspaceImportState","params":{"phase":"FINISHED","folders":[{"tool":"gradle","status":"FAILED"}]}}`)
+
+	if err := waitFor(t, done); err == nil {
+		t.Fatal("Import returned no error after a failed import")
+	}
+}
+
+func TestImportFailsWhenServerStops(t *testing.T) {
+	server, _, done := openForImport(t)
+
+	server.conn.Close()
+
+	if err := waitFor(t, done); err == nil {
+		t.Fatal("Import returned no error after the end of the server")
 	}
 }
 

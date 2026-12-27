@@ -66,8 +66,7 @@ end
 os.exit(exit_code)
 ]], '\n'), bin_dir .. '/server.lua')
 
--- A fake `kotlin-lsp`. Like the real binary, `variant set` stops the server, so that each client
--- process ends before `variant set` ends.
+-- A fake `kotlin-lsp`. `variant set` fails for the variant `broken`.
 vim.fn.writefile(vim.split(([[
 #!/bin/sh
 dir='%s'
@@ -78,8 +77,10 @@ case "$1" in
   ;;
 variant)
   echo "$3" > "$dir/variant"
-  kill -USR1 $(cat "$dir/servers")
-  : > "$dir/servers"
+  if [ "$3" = broken ]; then
+    echo 'the import failed' >&2
+    exit 1
+  fi
   ;;
 esac
 ]]):format(bin_dir), '\n'), bin_dir .. '/kotlin-lsp')
@@ -104,36 +105,39 @@ assert(vim.wait(10000, function()
   local client = client_of_buffer()
   return client ~= nil and client.initialized
 end), 'no kotlin_lsp client attached to A.kt')
-local old_client = assert(client_of_buffer())
+local client_id = assert(client_of_buffer()).id
 
-vim.cmd.AndroidVariant 'prodDebug'
-
-local started = vim.wait(10000, function()
-  local client = client_of_buffer()
-  return client ~= nil and client.id ~= old_client.id and client.initialized
-end)
-assert(started, ('no new kotlin_lsp client attached to A.kt, v:errmsg = %q'):format(vim.v.errmsg))
-assert(old_client:is_stopped(), 'the old client runs')
-assert(#vim.lsp.get_clients({ name = 'kotlin_lsp' }) == 1, 'more than one kotlin_lsp client')
-local variant = vim.fn.readfile(bin_dir .. '/variant')[1]
-assert(variant == 'prodDebug', ('variant = %q, want "prodDebug"'):format(variant))
-
-local warnings = {}
+---@type { message: string, level: integer? }[]
+local messages = {}
 local notify = vim.notify
 vim.notify = function(message, level)
-  if level == vim.log.levels.WARN then
-    table.insert(warnings, message)
-  end
+  table.insert(messages, { message = message, level = level })
   return notify(message, level)
 end
+
+vim.cmd.AndroidVariant 'prodDebug'
+assert(#messages == 0, 'a message before the end of the change: ' .. vim.inspect(messages))
+assert(vim.wait(10000, function()
+  return #messages > 0
+end), 'no message at the end of the change')
+assert(messages[1].message:find('prodDebug', 1, true) and messages[1].level == nil, vim.inspect(messages))
+local variant = vim.fn.readfile(bin_dir .. '/variant')[1]
+assert(variant == 'prodDebug', ('variant = %q, want "prodDebug"'):format(variant))
+assert(assert(client_of_buffer()).id == client_id, 'the client started again after the change')
+
+vim.cmd.AndroidVariant 'broken'
+assert(vim.wait(10000, function()
+  return #messages > 1
+end), 'no message after a failed change')
+assert(messages[2].message == 'the import failed' and messages[2].level == vim.log.levels.ERROR, vim.inspect(messages))
 
 local function crash_server()
   local result = vim.system({ 'sh', '-c', 'kill -USR1 $(cat servers) && : > servers' }, { cwd = bin_dir, text = true }):wait()
   assert(result.code == 0, 'kill failed: ' .. result.stderr)
 end
 
--- A server that crashes again and again gets 3 restarts in a time window, with the variant change.
-for _ = 1, 2 do
+-- A server that crashes again and again gets 3 restarts in a time window.
+for _ = 1, 3 do
   local crashed_client = assert(client_of_buffer())
   crash_server()
   assert(vim.wait(10000, function()
@@ -147,9 +151,9 @@ assert(vim.wait(5000, function()
 end), 'the client runs after the crash')
 vim.wait(1000)
 assert(#vim.lsp.get_clients({ name = 'kotlin_lsp' }) == 0, 'a fourth restart in the time window')
-assert(vim.iter(warnings):any(function(message)
-  return message:find('exit code 3', 1, true) ~= nil
-end), ('warnings = %s, want one about exit code 3'):format(vim.inspect(warnings)))
+assert(vim.iter(messages):any(function(entry)
+  return entry.level == vim.log.levels.WARN and entry.message:find('exit code 3', 1, true) ~= nil
+end), ('messages = %s, want a warning about exit code 3'):format(vim.inspect(messages)))
 
 for _, client in ipairs(vim.lsp.get_clients()) do
   client:stop(true)
