@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -52,6 +53,7 @@ type Writer struct {
 	outputDir  string
 	sourceSets []*sourceSet
 	folders    map[string][]*resourceFile
+	watched    map[string]watchedKind
 }
 
 // NewWriter returns a writer that also deletes the R.java of unlisted modules.
@@ -80,10 +82,8 @@ func (writer *Writer) WriteAll() error {
 		writer.addSourceSet(module.AndroidTest, module.Path, "androidTest")
 	}
 
-	var folders []string
-	for _, set := range writer.sourceSets {
-		folders = append(folders, set.ResourceFolders...)
-	}
+	folders := writer.Folders()
+	writer.watched = watchedFolders(folders)
 	return errors.Join(writer.scan(folders), writer.write(writer.sourceSets), writer.removeUnlisted())
 }
 
@@ -96,27 +96,17 @@ func (writer *Writer) addSourceSet(set *sourceSet, modulePath, name string) {
 	if set == nil {
 		return
 	}
+	for index, folder := range set.ResourceFolders {
+		set.ResourceFolders[index] = ResolveLinks(folder)
+	}
 	set.sourceFolder = sourceFolder(writer.outputDir, modulePath, name)
 	writer.sourceSets = append(writer.sourceSets, set)
 }
 
-// Update rewrites the modules with a resource folder that overlaps one of the paths.
+// Update needs paths with no symbolic links.
 func (writer *Writer) Update(changedPaths []string) error {
-	var folders []string
-	var sets []*sourceSet
-	for _, set := range writer.sourceSets {
-		isChanged := false
-		for _, folder := range set.ResourceFolders {
-			if slices.ContainsFunc(changedPaths, func(path string) bool { return overlaps(folder, path) }) {
-				folders = append(folders, folder)
-				isChanged = true
-			}
-		}
-		if isChanged {
-			sets = append(sets, set)
-		}
-	}
-	if len(sets) == 0 {
+	changed := writer.changedFolders(changedPaths)
+	if len(changed) == 0 {
 		return nil
 	}
 	lock, err := writer.lock()
@@ -124,12 +114,84 @@ func (writer *Writer) Update(changedPaths []string) error {
 		return err
 	}
 	defer lock.Close()
-	return errors.Join(writer.scan(folders), writer.write(sets))
+	var sets []*sourceSet
+	for _, set := range writer.sourceSets {
+		if slices.ContainsFunc(set.ResourceFolders, func(folder string) bool { return changed[folder] }) {
+			sets = append(sets, set)
+		}
+	}
+	return errors.Join(writer.scan(slices.Collect(maps.Keys(changed))), writer.write(sets))
 }
 
-func overlaps(first, second string) bool {
-	first, second = filepath.Clean(first)+"/", filepath.Clean(second)+"/"
-	return strings.HasPrefix(first, second) || strings.HasPrefix(second, first)
+func (writer *Writer) changedFolders(paths []string) map[string]bool {
+	changed := map[string]bool{}
+	for _, path := range paths {
+		for _, dir := range append(parentsOf(path), path) {
+			if writer.watched[dir] == resourceFolder {
+				changed[dir] = true
+			}
+		}
+		if writer.watched[path] != parentFolder {
+			continue
+		}
+		for _, folder := range writer.Folders() {
+			if strings.HasPrefix(folder, path+"/") {
+				changed[folder] = true
+			}
+		}
+	}
+	return changed
+}
+
+// Folders returns paths with no symbolic links. A folder can be missing.
+func (writer *Writer) Folders() []string {
+	var folders []string
+	for _, set := range writer.sourceSets {
+		folders = append(folders, set.ResourceFolders...)
+	}
+	return folders
+}
+
+type watchedKind int
+
+const (
+	notWatched watchedKind = iota
+	resourceFolder
+	parentFolder
+)
+
+func watchedFolders(folders []string) map[string]watchedKind {
+	watched := map[string]watchedKind{}
+	for _, folder := range folders {
+		for _, parent := range parentsOf(folder) {
+			watched[parent] = parentFolder
+		}
+	}
+	for _, folder := range folders {
+		watched[folder] = resourceFolder
+	}
+	return watched
+}
+
+func parentsOf(path string) []string {
+	var parents []string
+	for parent := filepath.Dir(path); parent != path; parent = filepath.Dir(path) {
+		parents = append(parents, parent)
+		path = parent
+	}
+	return parents
+}
+
+// ResolveLinks also resolves the links in the existing part of a missing path.
+func ResolveLinks(path string) string {
+	if resolved, err := filepath.EvalSymlinks(path); err == nil {
+		return resolved
+	}
+	parent := filepath.Dir(path)
+	if parent == path {
+		return path
+	}
+	return filepath.Join(ResolveLinks(parent), filepath.Base(path))
 }
 
 func (writer *Writer) write(sets []*sourceSet) error {

@@ -54,9 +54,10 @@ func startWatch(serverDir string) error {
 
 // Watch stops the server of serverDir after its idle-stop time with no client, or with no client and
 // no root, and writes the init script again after kotlin-lsp deletes it. While the server runs, it
-// removes the caches of its deleted worktrees that have no client. At its start and its end, it
-// removes the caches of all roots that no longer exist and the unused server folders. At its start, it
-// also removes the unused kotlin-lsp indexes. If another Watch runs for serverDir, it returns at once.
+// keeps the R.java files of its worktrees current and removes the caches of its deleted worktrees that
+// have no client. At its start and its end, it removes the caches of all roots that no longer exist and
+// the unused server folders. At its start, it also removes the unused kotlin-lsp indexes. If another
+// Watch runs for serverDir, it returns at once.
 func Watch(serverDir string) error {
 	watchLock, err := lockWatch(serverDir, syscall.LOCK_EX|syscall.LOCK_NB)
 	if errors.Is(err, syscall.EWOULDBLOCK) {
@@ -80,9 +81,14 @@ func Watch(serverDir string) error {
 		return err
 	}
 	defer events.close()
+	changed := make(chan struct{}, 1)
 	// kotlin-lsp deletes the init script after each import. An import of another worktree can start
 	// at the same time, and it fails with no script.
 	err = events.watch(serverDir, func() {
+		select {
+		case changed <- struct{}{}:
+		default:
+		}
 		if err := initscript.Restore(serverDir); err != nil {
 			fmt.Fprintf(os.Stderr, "kotlin-lsp-android: restore init script: %v\n", err)
 		}
@@ -90,6 +96,8 @@ func Watch(serverDir string) error {
 	if err != nil {
 		return err
 	}
+	stopResources := watchResources(serverDir, changed)
+	defer stopResources()
 	// All removals are in goroutines, so that the restore of the init script does not wait for them.
 	go removeStale(cacheRoot, workspaces)
 	// It has a value while no removal of closed worktrees runs.
@@ -108,6 +116,7 @@ func Watch(serverDir string) error {
 		if stopped {
 			// Before the removal, so that the watch process of a new server can take the lock.
 			watchLock.Close()
+			stopResources()
 			// An exit during the removal leaves a part of the folders.
 			<-closedWorktrees
 			removeStale(cacheRoot, "")

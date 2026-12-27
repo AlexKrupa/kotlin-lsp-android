@@ -27,7 +27,7 @@ flowchart LR
 | Seed | At the first start of a new linked worktree, copies the cache folder of the main worktree and replaces its paths. The index comes from the main worktree too, see [Index of a new worktree](#index-of-a-new-worktree). |
 | `variant set` | Saves the variant and starts the separate Gradle run. If the server in `<key>/server` still runs, it then connects a short client with the new variant. kotlin-lsp starts an import when the settings in `initialize` change, and all clients of the root get its result. The short client compares its settings with `<key>/settings`. If they are different, it waits for the end of the import and of its indexing. With no such server, no client starts. |
 | Gradle run | Runs the init script `gradle/lsp-library-sources.gradle`: before the first client of a worktree connects, at `variant set`, and in each server import. The separate run holds the lock of the root and uses its own copy of the script. It writes the library sources, the variants, the list of the resource folders, and the `R` classes of the libraries. In the server import, it gives each Android module a `compileKotlin` task with the Kotlin compiler options of the selected variant. |
-| Watch process | Stops the server after the `idle-stop` time with no client, 1 hour by default. Stops it within a minute if no client is connected and none of its worktrees exists. While the server runs, removes the cache folder and the index of a deleted worktree at the second check in a row with no client of it. The checks are 1 minute apart, because the server closes the index files a moment after the disconnect. Writes the init script again when a kernel event (`kqueue`) reports a change of the server folder, because kotlin-lsp deletes the script after each import. Removes the caches of roots that no longer exist, and the server folders with no root. |
+| Watch process | Stops the server after the `idle-stop` time with no client, 1 hour by default. Stops it within a minute if no client is connected and none of its worktrees exists. While the server runs, removes the cache folder and the index of a deleted worktree at the second check in a row with no client of it. The checks are 1 minute apart, because the server closes the index files a moment after the disconnect. Writes the init script again when a kernel event (`kqueue`) reports a change of the server folder, because kotlin-lsp deletes the script after each import. Updates `R.java` after a change of a resource or of `modules.json`. Removes the caches of roots that no longer exist, and the server folders with no root. |
 | Neovim plugin | Starts the client again after the server closes the connection, moves library locations to sources, and does the name lookup in `.gradle.kts` files. |
 | Claude Code plugin | Starts the proxy for `.kt` and `.kts` files. |
 
@@ -46,6 +46,7 @@ git common folder.
 | `servers/<key>/lsp-library-sources.gradle` | The init script of the server imports. kotlin-lsp deletes it after each import. |
 | `servers/<key>/lock` | A client holds this lock while it connects to the server or starts it |
 | `servers/<key>/clients` | Each connected client of the server holds this lock shared |
+| `servers/<key>/joined` | Tells the watch process that a client joined |
 | `servers/<key>/watcher-checked` | The size of `server.log` that the check for the file watcher failure read |
 | `servers/<key>/watch.log` | Log of the watch process |
 | `servers/<key>/watch.lock` | The watch process holds this lock. The file has its process ID, for `kotlin-lsp restart`. |
@@ -63,8 +64,9 @@ git common folder.
 | `<key>/library-sources/workspace.json` | The libraries with their sources, for the server |
 | `<key>/library-sources/gradle-scripts.json` | The Gradle script model |
 | `<key>/library-sources/modules.json` | The resource folders of each Android module, for the selected variant |
-| `<key>/library-sources/r-classes/` | A jar with the `R` classes of all libraries. A server reads a jar at a path only once, so a new content gets a new name. `current.txt` has the name of the last one. |
-| `<key>/r-src/<module>/` | `R.java` of the module and of its `androidTest`, as source folders of the server import. The binary writes them before the first client of the worktree connects. |
+| `<key>/library-sources/r-classes/` | A jar with the `R` classes of all libraries |
+| `<key>/r-src/<module>/` | `R.java` of the module and of its `androidTest`, for the server |
+| `<key>/r-src.lock` | Held during a write of `R.java` |
 | `<key>/download-started` | Has the time of `missing-sources.json` at the last start of the download. A newer list starts the download again. |
 | `<key>/last-import` | The time of the last import. The script model runs only after a new import. |
 | `download.log` | Log of the background downloads of the Android SDK and Gradle sources |

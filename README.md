@@ -26,7 +26,7 @@ The repo only works around kotlin-lsp. It does not fix or patch it.
   `R` updates.
 - A Gradle wrapper (`gradlew`) in each project root.
 - Neovim 0.11 or later, with `zip`, `unzip`, and `rg` on PATH.
-- Go, to build the binary.
+- Go and the Xcode command line tools, to build the binary.
 - The `android` CLI on PATH, for the background download of the Android SDK sources.
 - Java 17 or later, for the model of the `.gradle.kts` files: the JDK of the `java-home` key or
   of `JAVA_HOME`, or else `java` on PATH.
@@ -240,7 +240,7 @@ task of the selected variant. The server then knows the opt-ins of `optIn` and o
   takes about 1 s: it reads the package lists of the jars and the package of each source file. A
   next lookup takes less than 0.1 s. The references do one lookup for each match of the name, for
   example 1.8 s for the 31 matches of `namespace`.
-- A new resource needs `kotlin-lsp restart`. If a Gradle plugin generates it, it also needs a build.
+- A new resource that a Gradle plugin generates shows only after a build.
 - With `android.nonTransitiveRClass=false`, the `R` names from dependencies are errors in the editor.
 - Without a `java-home` key, two clients of one worktree can have a different `JAVA_HOME`, for example
   Neovim and Claude Code. Each connection with another `JAVA_HOME` than the last one then starts a

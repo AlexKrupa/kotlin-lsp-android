@@ -312,6 +312,22 @@ func TestUpdatesOnlyChangedModules(t *testing.T) {
 	assertNames(t, libJava, "int string.after")
 }
 
+func TestUpdatesModuleWithLinkedFolder(t *testing.T) {
+	f := newFixture(t)
+	f.file("real/values/strings.xml", `<resources><string name="before">N</string></resources>`)
+	if err := os.Symlink(f.path("real"), f.path("link")); err != nil {
+		t.Fatal(err)
+	}
+	f.list(module{Path: ":app", Main: &sourceSet{Namespace: "com.example.app", ResourceFolders: []string{f.path("link"), f.path("link/missing")}}})
+	f.writeAll()
+
+	f.file("real/values/strings.xml", `<resources><string name="after">N</string></resources>`)
+	f.file("real/missing/values/strings.xml", `<resources><string name="new_folder">N</string></resources>`)
+	f.update("real/values/strings.xml", "real/missing")
+
+	assertNames(t, f.appJava(), "int string.after", "int string.new_folder")
+}
+
 // A task that generates resources can also have a file as output.
 func TestIgnoresFileInFolderList(t *testing.T) {
 	f := newFixture(t)

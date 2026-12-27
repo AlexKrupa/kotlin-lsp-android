@@ -240,8 +240,8 @@ func TestRealServer(t *testing.T) {
 		assertContains(t, linkedEditor.definition(t, mainPath, "guarded()"), linked.root+"/"+libPath)
 		assertContains(t, editor.definition(t, mainTestPath, "lib_title"), project.cacheDir+"/r-src/")
 		assertContains(t, linkedEditor.definition(t, mainTestPath, "lib_title"), linked.cacheDir+"/r-src/")
-		assertUnresolved(t, editor, mainPath, "fun branch() = R.string.only_in_linked", true)
-		assertUnresolved(t, linkedEditor, mainPath, "fun branch() = R.string.only_in_linked", false)
+		assertUnresolved(t, editor, mainPath, "fun branch() = R.string.only_in_linked")
+		assertResolved(t, linkedEditor, mainPath, "fun branch() = R.string.only_in_linked")
 		assertContains(t, editor.diagnostics(t, mainPath), "OPT_IN_USAGE_ERROR")
 		if got := linkedEditor.diagnostics(t, mainPath); strings.Contains(got, "OPT_IN_USAGE_ERROR") {
 			t.Errorf("the linked worktree has the opt-in error of the main worktree: %s", got)
@@ -270,8 +270,8 @@ func TestRealServer(t *testing.T) {
 			t.Errorf("server = %s after the change, want %s", got, record)
 		}
 		assertContains(t, linkedEditor.definition(t, mainPath, "flavorName"), linked.root+"/app/src/demo/")
-		assertUnresolved(t, linkedEditor, mainPath, "fun variant() = R.string.only_in_demo", false)
-		assertUnresolved(t, editor, mainPath, "fun variant() = R.string.only_in_demo", true)
+		assertResolved(t, linkedEditor, mainPath, "fun variant() = R.string.only_in_demo")
+		assertUnresolved(t, editor, mainPath, "fun variant() = R.string.only_in_demo")
 		assertContains(t, editor.definition(t, mainPath, "flavorName"), project.root+"/app/src/prod/")
 		linkedEditor.skipMessages(t)
 		linked.touch(t, "app/build.gradle.kts")
@@ -286,18 +286,66 @@ func TestRealServer(t *testing.T) {
 		}
 	})
 	t.Run("resolves the R class of a new library", func(t *testing.T) {
-		const code = "fun badge() = com.google.android.material.R.attr.badgeStyle"
-		assertUnresolved(t, editor, mainTestPath, code, true)
 		build := project.read(t, "app/build.gradle.kts")
+		editor.withCode(t, mainTestPath, "fun badge() = com.google.android.material.R.attr.badgeStyle", func(line addedLine) {
+			waitUntil(t, line.isUnresolved)
+
+			project.write(t, "app/build.gradle.kts", build+"\ndependencies {\n    implementation(\"com.google.android.material:material:1.12.0\")\n}\n")
+
+			t.Logf("new library after %s", waitUntil(t, line.isResolved))
+			project.write(t, "app/build.gradle.kts", build)
+			waitUntil(t, line.isUnresolved)
+		})
+	})
+	t.Run("follows saved resources with no build and no restart", func(t *testing.T) {
+		const newStrings = "lib/src/main/res/values/new.xml"
+		record := project.serverRecord(t)
+		editor.withCode(t, mainPath, "fun new() = com.example.lib.R.string.just_saved", func(line addedLine) {
+			waitUntil(t, line.isUnresolved)
+			for range 5 {
+				project.write(t, newStrings, `<resources><string name="just_saved">New</string></resources>`)
+				added := waitUntil(t, line.isResolved)
+				check(t, os.Remove(filepath.Join(project.root, newStrings)))
+				deleted := waitUntil(t, line.isUnresolved)
+				t.Logf("new name after %s, deleted name after %s", added, deleted)
+			}
+		})
+		if got := project.serverRecord(t); got != record {
+			t.Errorf("server = %s, want %s", got, record)
+		}
+	})
+	t.Run("follows a branch change", func(t *testing.T) {
+		project.git(t, "checkout", "-q", "-b", "other")
+		project.write(t, "lib/src/main/res/values/other.xml", `<resources><string name="in_other_branch">Other</string></resources>`)
+		project.commit(t, "Other")
+		editor.withCode(t, mainPath, "fun branch() = com.example.lib.R.string.in_other_branch", func(line addedLine) {
+			waitUntil(t, line.isResolved)
+			project.git(t, "checkout", "-q", "-")
+			waitUntil(t, line.isUnresolved)
+			project.git(t, "checkout", "-q", "-")
+			waitUntil(t, line.isResolved)
+			project.git(t, "checkout", "-q", "-")
+			waitUntil(t, line.isUnresolved)
+		})
+	})
+	t.Run("resolves the R class of a new module", func(t *testing.T) {
+		const featurePath = "feature/src/main/kotlin/com/example/feature/Feature.kt"
+		settings := project.read(t, "settings.gradle.kts")
+		project.write(t, "feature/build.gradle.kts", strings.Replace(project.read(t, "lib/build.gradle.kts"), "com.example.lib\"", "com.example.feature\"", 1))
+		project.write(t, "feature/src/main/res/values/strings.xml", `<resources><string name="feature_title">Feature</string></resources>`)
+		project.write(t, featurePath, "package com.example.feature\n")
 		editor.skipMessages(t)
 
-		project.write(t, "app/build.gradle.kts", build+"\ndependencies {\n    implementation(\"com.google.android.material:material:1.12.0\")\n}\n")
+		project.write(t, "settings.gradle.kts", settings+"\ninclude(\":feature\")\n")
 
 		if finished := editor.waitForImport(t); importFailed(finished) {
 			t.Fatalf("the import failed: %s", finished.body)
 		}
-		editor.waitForResolution(t, mainTestPath, code)
-		project.write(t, "app/build.gradle.kts", build)
+		editor.open(t, featurePath)
+		editor.withCode(t, featurePath, "fun title() = R.string.feature_title", func(line addedLine) {
+			t.Logf("names of the new module %s after its import", waitUntil(t, line.isResolved))
+		})
+		project.write(t, "settings.gradle.kts", settings)
 		editor.waitForImport(t)
 	})
 	// The shared server has the main index open.
@@ -743,7 +791,11 @@ func (client *client) definition(t *testing.T, path, text string) string {
 
 func (client *client) definitions(t *testing.T, path, text string) []location {
 	t.Helper()
-	content := client.project.read(t, path)
+	return client.definitionsIn(t, path, client.project.read(t, path), text)
+}
+
+func (client *client) definitionsIn(t *testing.T, path, content, text string) []location {
+	t.Helper()
 	offset := strings.LastIndex(content, text)
 	if offset < 0 {
 		t.Fatalf("%s has no text %q", path, text)
@@ -770,12 +822,23 @@ func (client *client) diagnostics(t *testing.T, path string) string {
 	}))
 }
 
-// unresolved adds a line of code to the open file for one request and tells if the line has an
-// unresolved name.
-func (client *client) unresolved(t *testing.T, path, code string) bool {
+type addedLine struct {
+	client  *client
+	path    string
+	content string
+	code    string
+}
+
+func (client *client) withCode(t *testing.T, path, code string, action func(line addedLine)) {
 	t.Helper()
 	content := client.project.read(t, path)
 	client.change(t, path, content+code+"\n")
+	defer client.change(t, path, content)
+	action(addedLine{client: client, path: path, content: content + code + "\n", code: code})
+}
+
+func (line addedLine) isUnresolved(t *testing.T) bool {
+	t.Helper()
 	var report struct {
 		Items []struct {
 			Code  any `json:"code"`
@@ -784,33 +847,49 @@ func (client *client) unresolved(t *testing.T, path, code string) bool {
 			} `json:"range"`
 		} `json:"items"`
 	}
-	diagnostics := client.diagnostics(t, path)
-	check(t, json.Unmarshal([]byte(diagnostics), &report))
-	client.change(t, path, content)
+	check(t, json.Unmarshal([]byte(line.client.diagnostics(t, line.path)), &report))
+	lineIndex := strings.Count(line.content, "\n") - 1
 	for _, item := range report.Items {
-		if item.Range.Start.Line == strings.Count(content, "\n") && strings.HasPrefix(fmt.Sprint(item.Code), "UNRESOLVED") {
+		if item.Range.Start.Line == lineIndex && strings.HasPrefix(fmt.Sprint(item.Code), "UNRESOLVED") {
 			return true
 		}
 	}
 	return false
 }
 
-func assertUnresolved(t *testing.T, client *client, path, code string, want bool) {
+// During an import, the server can give no diagnostics.
+func (line addedLine) isResolved(t *testing.T) bool {
 	t.Helper()
-	if got := client.unresolved(t, path, code); got != want {
-		t.Errorf("%q in %s is unresolved: %v, want %v", code, client.project.root, got, want)
-	}
+	name := line.code[strings.LastIndex(line.code, ".")+1:]
+	return len(line.client.definitionsIn(t, line.path, line.content, name)) > 0 && !line.isUnresolved(t)
 }
 
-// waitForResolution returns the time until the names of the code resolve.
-func (client *client) waitForResolution(t *testing.T, path, code string) time.Duration {
+func assertUnresolved(t *testing.T, client *client, path, code string) {
 	t.Helper()
-	for start := time.Now(); ; time.Sleep(50 * time.Millisecond) {
-		if !client.unresolved(t, path, code) {
+	client.withCode(t, path, code, func(line addedLine) {
+		if !line.isUnresolved(t) {
+			t.Errorf("%q in %s has no error", code, client.project.root)
+		}
+	})
+}
+
+func assertResolved(t *testing.T, client *client, path, code string) {
+	t.Helper()
+	client.withCode(t, path, code, func(line addedLine) {
+		if !line.isResolved(t) {
+			t.Errorf("%q in %s does not resolve", code, client.project.root)
+		}
+	})
+}
+
+func waitUntil(t *testing.T, condition func(t *testing.T) bool) time.Duration {
+	t.Helper()
+	for start := time.Now(); ; time.Sleep(20 * time.Millisecond) {
+		if condition(t) {
 			return time.Since(start)
 		}
 		if time.Since(start) > 30*time.Second {
-			t.Fatalf("%q in %s is still unresolved", code, client.project.root)
+			t.Fatalf("no change of the name after %s", time.Since(start))
 		}
 	}
 }

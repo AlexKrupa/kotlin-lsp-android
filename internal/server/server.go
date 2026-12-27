@@ -49,6 +49,8 @@ const (
 	checkedFileName = "watcher-checked"
 	// The idle-stop value of the worktree that started the server.
 	idleStopFileName = "idle-stop"
+	// Each new client replaces it to wake Watch.
+	joinedFileName = "joined"
 )
 
 func start(serverDir string, read properties.Properties) (net.Conn, error) {

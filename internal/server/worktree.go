@@ -186,6 +186,9 @@ func (client *Client) join(settings map[string]string) error {
 	if err := client.recordServer(client.cacheDir, serverFileName); err != nil {
 		return err
 	}
+	if err := atomicfile.Write(filepath.Join(client.serverDir, joinedFileName), nil); err != nil {
+		return err
+	}
 	if client.serverClients, err = lockClients(client.serverDir, syscall.LOCK_SH); err != nil {
 		return err
 	}
