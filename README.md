@@ -2,9 +2,9 @@
 
 `kotlin-lsp-android` helps Kotlin and Android projects in Neovim. A jump from project code into an
 Android library, the Android SDK, or the Gradle API opens the source file, not a `.class` stub. A new
-Android resource shows in `R` without a build, and a jump from its name opens the XML. Go to
-definition, hover, and references also work in `.gradle.kts` files. You can select the Android build
-variant.
+Android resource shows in `R` without a build, and a jump from its name opens the XML. Dynamic feature
+and test modules work like app modules. Go to definition, hover, and references also work in
+`.gradle.kts` files. You can select the Android build variant.
 
 The repo has three parts:
 
@@ -23,8 +23,8 @@ The repo only works around kotlin-lsp. It does not fix or patch it.
 
 - The `kotlin-lsp` server from Homebrew: `/opt/homebrew/bin/kotlin-lsp`. The environment variable
   `KOTLIN_LSP_SERVER` sets another path.
-- Gradle 9 or later in the projects. With an older Gradle, the projects get no library sources and no
-  `R` updates.
+- Gradle 9 or later in the projects. With an older Gradle, the projects get no library sources, no
+  `R` updates, and no support for dynamic feature and test modules.
 - A Gradle wrapper (`gradlew`) in each project root.
 - Neovim 0.11 or later, with `zip`, `unzip`, and `rg` on PATH.
 - Go and the Xcode command line tools, to build the binary.

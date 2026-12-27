@@ -218,7 +218,50 @@ class RClassesTest : FixtureBuildTest() {
 
         runInitScript(projectDir, outputDir)
 
-        assertEquals(setOf(":app", ":lib", ":other:app", ":other:lib"), modules().keys)
+        assertEquals(
+            setOf(":app", ":lib", ":other:app", ":other:e2e", ":other:feature", ":other:lib"),
+            modules().keys,
+        )
+    }
+
+    @Test
+    fun listsDynamicFeatureAndTestModules() {
+        val projectDir = copyFixture("resources")
+
+        runInitScript(projectDir, outputDir)
+
+        val feature = sourceSet(":feature", "main")
+        assertEquals("com.example.feature", feature.namespace())
+        assertEquals(listOf("feature/src/debug/res", "feature/src/main/res"), feature.folders(projectDir))
+        assertEquals("com.example.feature.test", sourceSet(":feature", "androidTest").namespace())
+        val e2e = sourceSet(":e2e", "main")
+        assertEquals("com.example.e2e", e2e.namespace())
+        assertEquals(listOf("e2e/src/debug/res", "e2e/src/main/res"), e2e.folders(projectDir))
+        assertFalse("androidTest" in modules().getValue(":e2e"))
+    }
+
+    @Test
+    fun givesDynamicFeatureAndTestModulesToImport() {
+        val projectDir = copyFixture("resources")
+        // Code of a build that runs after the init script must see no library.
+        File(projectDir, "build.gradle.kts").appendText(
+            """
+
+            fun checkLibraries() = subprojects.filter { it.plugins.hasPlugin("com.android.library") }.forEach {
+                it.extensions.getByType<com.android.build.api.dsl.LibraryExtension>()
+            }
+            gradle.projectsEvaluated { checkLibraries() }
+            gradle.taskGraph.whenReady { checkLibraries() }
+            """.trimIndent()
+        )
+
+        val result = runImport(projectDir, outputDir)
+
+        assertEquals(
+            listOf("library :e2e [debug]", "library :feature [debug, release]", "library :lib [debug, release]"),
+            result.output.lines().filter { it.startsWith("library ") }.sorted(),
+        )
+        assertEquals("""{"problems":[]}""", File(outputDir, "problems.json").readText().filterNot { it.isWhitespace() })
     }
 
     @Test
@@ -354,11 +397,6 @@ class RClassesTest : FixtureBuildTest() {
             .withArguments(*arguments)
             .build()
 
-    private fun addPlugins(module: File, vararg plugins: String) {
-        val buildFile = File(module, "build.gradle.kts")
-        buildFile.writeText(buildFile.readText().replaceFirst("\n}", plugins.joinToString("\n    ", "\n    ") + "\n}"))
-    }
-
     /** With KSP or kapt, the import compiles the modules. */
     private fun addAnnotationProcessors(projectDir: File, kaptPlugin: String) {
         addPlugins(File(projectDir, "lib"), "id(\"com.google.devtools.ksp\") version \"2.3.4\"")
@@ -372,16 +410,21 @@ class RClassesTest : FixtureBuildTest() {
         }
     }
 
+    /** Adds code that uses `R`, and the `R.java` of the editor. */
+    private fun addSources(projectDir: File, module: String, namespace: String) {
+        addToAndroidBlock(File(projectDir, "$module/build.gradle.kts"), "buildFeatures.buildConfig = true")
+        val folder = File(projectDir, "$module/src/main/kotlin").apply { mkdirs() }
+        File(folder, "Use.kt").writeText("package $namespace\n\nfun use() = R::class.java\n")
+        val javaFolder = File(projectDir, "$module/src/main/java/${namespace.replace('.', '/')}").apply { mkdirs() }
+        File(javaFolder, "JavaUse.java").writeText("package $namespace;\n\nclass JavaUse {\n    Class<?> use = R.class;\n}\n")
+        File(outputDir, "r-src/~$module/main/${namespace.replace('.', '/')}/R.java")
+            .apply { parentFile.mkdirs() }
+            .writeText("package $namespace;\n\npublic final class R {\n}\n")
+    }
+
     private fun assertImportKeepsInputs(projectDir: File, gradleVersion: String = this.gradleVersion) {
         for ((module, namespace) in mapOf("lib" to "com.example.lib", "app" to "com.example.app")) {
-            addToAndroidBlock(File(projectDir, "$module/build.gradle.kts"), "buildFeatures.buildConfig = true")
-            val folder = File(projectDir, "$module/src/main/kotlin").apply { mkdirs() }
-            File(folder, "Use.kt").writeText("package $namespace\n\nfun use() = R::class.java\n")
-            val javaFolder = File(projectDir, "$module/src/main/java/${namespace.replace('.', '/')}").apply { mkdirs() }
-            File(javaFolder, "JavaUse.java").writeText("package $namespace;\n\nclass JavaUse {\n    Class<?> use = R.class;\n}\n")
-            File(outputDir, "r-src/~$module/main/${namespace.replace('.', '/')}/R.java")
-                .apply { parentFile.mkdirs() }
-                .writeText("package $namespace;\n\npublic final class R {\n}\n")
+            addSources(projectDir, module, namespace)
         }
         val tasks = arrayOf(":app:compileDemoDebugJavaWithJavac", ":lib:bundleLibCompileToJarDebug", ":lib:generateDebugRFile")
         val executed = runNormalBuild(projectDir, *tasks, gradleVersion = gradleVersion).tasks(TaskOutcome.SUCCESS).map { it.path }
@@ -391,8 +434,12 @@ class RClassesTest : FixtureBuildTest() {
 
         assertTrue(executed.containsAll(listOf(":lib:kspDebugKotlin", ":app:kaptDemoDebugKotlin", ":app:compileDemoDebugKotlin")), executed.toString())
         assertFalse("kotlin-lsp-android: cannot" in importRun.output, importRun.output)
-        for (result in listOf(importRun, nextBuild)) {
-            assertEquals(emptyList<String>(), executed - result.tasks(TaskOutcome.UP_TO_DATE).map { it.path }.toSet())
+        assertUpToDate(executed, importRun, nextBuild)
+    }
+
+    private fun assertUpToDate(tasks: List<String>, vararg results: BuildResult) {
+        for (result in results) {
+            assertEquals(emptyList<String>(), tasks - result.tasks(TaskOutcome.UP_TO_DATE).map { it.path }.toSet())
         }
     }
 
@@ -402,6 +449,34 @@ class RClassesTest : FixtureBuildTest() {
         addAnnotationProcessors(projectDir, "id(\"com.android.legacy-kapt\") version \"9.3.2\"")
 
         assertImportKeepsInputs(projectDir)
+    }
+
+    private fun assertImportKeepsInputsOfSkippedModules(kspModule: String, kaptModule: String) {
+        val projectDir = copyFixture("resources")
+        val modules = listOf(kspModule, kaptModule)
+        addAnnotationProcessorsToSkippedModules(projectDir, kspModule, kaptModule)
+        modules.forEach { addSources(projectDir, it, "com.example.$it") }
+        val tasks = modules.map { ":$it:compileDebugJavaWithJavac" }
+        val executed = runNormalBuild(projectDir, *tasks.toTypedArray()).tasks(TaskOutcome.SUCCESS).map { it.path }
+
+        val importRun = runImport(projectDir, outputDir, tasks)
+        val nextBuild = runNormalBuild(projectDir, *tasks.toTypedArray())
+
+        val expected = listOf(":$kspModule:kspDebugKotlin", ":$kaptModule:kaptDebugKotlin", ":$kspModule:compileDebugKotlin")
+        assertTrue(executed.containsAll(expected), executed.toString())
+        assertTrue(modules.all { "library :$it" in importRun.output }, importRun.output)
+        assertFalse("kotlin-lsp-android: cannot" in importRun.output, importRun.output)
+        assertUpToDate(executed, importRun, nextBuild)
+    }
+
+    @Test
+    fun keepsInputsOfDynamicFeatureWithKspAndTestModuleWithKapt() {
+        assertImportKeepsInputsOfSkippedModules(kspModule = "feature", kaptModule = "e2e")
+    }
+
+    @Test
+    fun keepsInputsOfDynamicFeatureWithKaptAndTestModuleWithKsp() {
+        assertImportKeepsInputsOfSkippedModules(kspModule = "e2e", kaptModule = "feature")
     }
 
     @Test

@@ -82,7 +82,8 @@ func (client *Client) message(problem problem) string {
 
 func (client *Client) missingScriptMessage() string {
 	return fmt.Sprintf("the init script lsp-library-sources.gradle did not complete in the import of %s.\n"+
-		"Lost: library sources, R names, and the compiler options of Android modules.\nLog: %s",
+		"Lost: library sources, R names, the compiler options of Android modules, and all code features in "+
+		"dynamic feature and test modules.\nLog: %s",
 		client.kotlinLSPName(), filepath.Join(client.serverDir, logFileName))
 }
 

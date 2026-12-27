@@ -41,6 +41,12 @@ const (
 	mainTestPath = "app/src/test/kotlin/com/example/app/MainTest.kt"
 	libPath      = "lib/src/main/kotlin/com/example/lib/Lib.kt"
 
+	dynamicPath = "dynamic/src/main/kotlin/com/example/dynamic/Dynamic.kt"
+	e2ePath     = "e2e/src/main/kotlin/com/example/e2e/E2e.kt"
+
+	dynamicTestPath        = "dynamic/src/test/kotlin/com/example/dynamic/DynamicTest.kt"
+	dynamicAndroidTestPath = "dynamic/src/androidTest/kotlin/com/example/dynamic/DynamicAndroidTest.kt"
+
 	androidTestPath = "app/src/androidTest/kotlin/com/example/app/MainAndroidTest.kt"
 	demoStringsPath = "app/src/demo/res/values/strings.xml"
 )
@@ -116,9 +122,77 @@ fun withOptIn() = guarded()
     <string name="lib_title">Title</string>
 </resources>
 `,
+	dynamicPath:                fmt.Sprintf(otherModuleCode, "dynamic"),
+	"dynamic/build.gradle.kts": fmt.Sprintf(otherModuleBuild, "com.android.dynamic-feature", "dynamic", "") + libOptIn,
+	dynamicTestPath: `package com.example.dynamic
+
+fun ownTitleInTest() = R.string.only_in_dynamic
+fun libraryIdInTest() = androidx.core.R.id.accessibility_custom_action_0
+`,
+	dynamicAndroidTestPath: `package com.example.dynamic
+
+fun ownTitleInTest() = R.string.only_in_dynamic
+fun testTitle() = com.example.dynamic.test.R.string.only_in_dynamic_test
+`,
+	"dynamic/src/androidTest/res/values/strings.xml": `<resources>
+    <string name="only_in_dynamic_test">Test</string>
+</resources>
+`,
+	"dynamic/src/prod/res/values/strings.xml": `<resources>
+    <string name="only_in_dynamic">Dynamic</string>
+</resources>
+`,
+	e2ePath:                fmt.Sprintf(otherModuleCode, "e2e"),
+	"e2e/build.gradle.kts": fmt.Sprintf(otherModuleBuild, "com.android.test", "e2e", "targetProjectPath = \":app\"") + libOptIn,
+	"e2e/src/prod/res/values/strings.xml": `<resources>
+    <string name="only_in_e2e">Test</string>
+</resources>
+`,
 }
 
+const otherModuleCode = `package com.example.%[1]s
+
+import androidx.core.net.toUri
+
+fun ownTitle() = R.string.only_in_%[1]s
+fun appTitle() = com.example.app.R.string.title
+fun libTitle() = com.example.lib.R.string.lib_title
+fun libraryId() = androidx.core.R.id.accessibility_custom_action_0
+fun uri() = "https://example.com".toUri()
+fun withOptIn() = com.example.lib.guarded()
+`
+
+const otherModuleBuild = `plugins {
+    id("%[1]s")
+}
+
+android {
+    namespace = "com.example.%[2]s"
+    compileSdk = 36
+    defaultConfig {
+        minSdk = 24
+    }
+    %[3]s
+    flavorDimensions += "contentType"
+    productFlavors {
+        create("demo") {
+            dimension = "contentType"
+        }
+        create("prod") {
+            dimension = "contentType"
+        }
+    }
+}
+
+dependencies {
+    implementation(project(":app"))
+    implementation(project(":lib"))
+    implementation("androidx.core:core-ktx:1.13.1")
+}
+`
+
 const appFolders = `
+android.dynamicFeatures += ":dynamic"
 androidComponents.onVariants { variant ->
     variant.sources.res?.addStaticSourceDirectory("extra/res")
     variant.androidTest?.sources?.res?.addStaticSourceDirectory("extraTest/res")
@@ -141,7 +215,7 @@ func TestRealServer(t *testing.T) {
 	project.warmUp(t)
 
 	editor := project.connect(t)
-	for _, path := range []string{mainPath, mainTestPath, androidTestPath, libPath} {
+	for _, path := range []string{mainPath, mainTestPath, androidTestPath, libPath, dynamicPath, dynamicTestPath, dynamicAndroidTestPath, e2ePath} {
 		editor.open(t, path)
 	}
 	editor.waitForReady(t)
@@ -183,6 +257,32 @@ func TestRealServer(t *testing.T) {
 		assertContains(t, editor.diagnostics(t, mainPath), "OPT_IN_USAGE_ERROR")
 		if got := editor.diagnostics(t, libPath); strings.Contains(got, "OPT_IN_USAGE_ERROR") {
 			t.Errorf("the module with the opt-in has an opt-in error: %s", got)
+		}
+	})
+	t.Run("analyzes dynamic feature and test modules", func(t *testing.T) {
+		for _, path := range []string{dynamicTestPath, dynamicAndroidTestPath} {
+			if got := editor.diagnostics(t, path); strings.Contains(got, "UNRESOLVED") {
+				t.Errorf("%s has unresolved names: %s", path, got)
+			}
+		}
+		for _, test := range []struct{ path, name, stringsPath, newStringsPath string }{
+			{dynamicPath, "only_in_dynamic", "dynamic/src/prod/res/values/strings.xml", "dynamic/src/main/res/values/new.xml"},
+			{e2ePath, "only_in_e2e", "e2e/src/prod/res/values/strings.xml", "e2e/src/main/res/values/new.xml"},
+		} {
+			if got := editor.diagnostics(t, test.path); strings.Contains(got, "UNRESOLVED") || strings.Contains(got, "OPT_IN_USAGE_ERROR") {
+				t.Errorf("%s has errors: %s", test.path, got)
+			}
+			assertContains(t, editor.definition(t, test.path, test.name), project.root+"/"+test.stringsPath)
+			assertContains(t, editor.definition(t, test.path, "lib_title"), project.root+"/lib/src/main/res/")
+			assertContains(t, editor.definition(t, test.path, "accessibility_custom_action_0"), project.cacheDir+"/library-sources/r-classes/")
+			assertContains(t, editor.definition(t, test.path, "toUri()"), "-sources.jar!/androidx/core/net/Uri.kt")
+			editor.withCode(t, test.path, "fun new() = R.string.just_saved", func(line addedLine) {
+				waitUntil(t, line.isUnresolved)
+				project.write(t, test.newStringsPath, `<resources><string name="just_saved">New</string></resources>`)
+				t.Logf("%s: new name after %s", test.newStringsPath, waitUntil(t, line.isResolved))
+				check(t, os.Remove(filepath.Join(project.root, test.newStringsPath)))
+				waitUntil(t, line.isUnresolved)
+			})
 		}
 	})
 	t.Run("decompiles a class file", func(t *testing.T) {
@@ -510,6 +610,10 @@ func newProject(t *testing.T) project {
 		project.write(t, path, content)
 	}
 	project.write(t, "app/build.gradle.kts", project.read(t, "app/build.gradle.kts")+appFolders)
+	project.write(t, "build.gradle.kts", strings.Replace(project.read(t, "build.gradle.kts"), "plugins {", `plugins {
+    id("com.android.dynamic-feature") version "9.3.2" apply false
+    id("com.android.test") version "9.3.2" apply false`, 1))
+	project.write(t, "settings.gradle.kts", project.read(t, "settings.gradle.kts")+"\ninclude(\":dynamic\", \":e2e\")\n")
 	project.write(t, "lib/build.gradle.kts", project.read(t, "lib/build.gradle.kts")+libOptIn)
 	// With KSP, the import compiles the modules.
 	for _, path := range []string{"app/build.gradle.kts", "lib/build.gradle.kts"} {

@@ -23,6 +23,24 @@ abstract class FixtureBuildTest {
         return target
     }
 
+    protected fun addPlugins(module: File, vararg plugins: String) {
+        val buildFile = File(module, "build.gradle.kts")
+        buildFile.writeText(buildFile.readText().replaceFirst("\n}", plugins.joinToString("\n    ", "\n    ") + "\n}"))
+    }
+
+    /** With KSP or kapt, the import compiles the modules. */
+    protected fun addAnnotationProcessorsToSkippedModules(projectDir: File, kspModule: String, kaptModule: String) {
+        addPlugins(File(projectDir, kspModule), "id(\"com.google.devtools.ksp\") version \"2.3.4\"")
+        addPlugins(File(projectDir, kaptModule), "id(\"com.android.legacy-kapt\") version \"9.3.2\"")
+        val processors = mapOf(
+            kspModule to "\"ksp\"(\"com.squareup.moshi:moshi-kotlin-codegen:1.15.2\")",
+            kaptModule to "\"kapt\"(\"com.google.auto.service:auto-service:1.1.1\")",
+        )
+        for ((module, processor) in processors) {
+            File(projectDir, "$module/build.gradle.kts").appendText("\ndependencies {\n    $processor\n}\n")
+        }
+    }
+
     protected fun runInitScript(
         projectDir: File,
         outputDir: File,
@@ -46,5 +64,42 @@ abstract class FixtureBuildTest {
             )
             .withArguments(listOf("-I", script.absolutePath) + tasks + arguments)
             .build()
+    }
+
+    /** Runs the init script next to a fake of the import plugin. Prints what the import of kotlin-lsp reads. */
+    protected fun runImport(
+        projectDir: File,
+        outputDir: File,
+        tasks: List<String> = emptyList(),
+        script: File = initScript,
+    ): BuildResult {
+        val pluginScript = File(tempDir, "import-plugin.gradle")
+        pluginScript.writeText(
+            """
+            import com.jetbrains.ls.imports.gradle.IdeaGradleLspPlugin
+            import com.jetbrains.ls.imports.gradle.model.builder.android.AndroidVariants
+
+            initscript {
+                dependencies {
+                    classpath(files('${System.getProperty("fakeImportPlugin")}'))
+                }
+            }
+            apply plugin: IdeaGradleLspPlugin
+            // The import reads the projects after the tasks.
+            gradle.buildFinished {
+                gradle.rootProject.allprojects.findAll { it.plugins.hasPlugin('com.android.library') && it.pluginManager.hasPlugin('com.android.library') }.each {
+                    println "library ${'$'}{it.path} ${'$'}{AndroidVariants.getAndroidVariants(it)*.name}"
+                }
+            }
+            """.trimIndent()
+        )
+        return runInitScript(
+            projectDir,
+            outputDir,
+            // An import has no configuration cache.
+            arguments = tasks + "--no-configuration-cache",
+            script = pluginScript,
+            tasks = listOf("-I", script.absolutePath, "prepareKotlinIdeaImport"),
+        )
     }
 }

@@ -133,6 +133,84 @@ class InternalApisTest : FixtureBuildTest() {
     }
 
     @Test
+    fun writesProblemOfEachRenamedPropertyOfKspAndKapt() {
+        val projectDir = copyFixture("resources")
+        addAnnotationProcessorsToSkippedModules(projectDir, kspModule = "feature", kaptModule = "e2e")
+        // The comma is only in the list of the checked properties.
+        val script = File(tempDir, "broken.gradle").apply {
+            writeText(initScript.readText().replace(Regex("(javaSourceRoots|'additionalSources|'source)',"), "$1Old',"))
+        }
+
+        runImport(projectDir, outputDir, listOf(":feature:kspDebugKotlin", ":e2e:kaptDebugKotlin"), script)
+
+        assertEquals(
+            setOf("KspAATask.kspConfig.javaSourceRootsOld", "KaptGenerateStubsTask.additionalSourcesOld", "KaptTask.sourceOld"),
+            problems().map { it["api"] }.toSet(),
+        )
+    }
+
+    @Test
+    fun writesProblemOfImportPlugin() {
+        val projectDir = copyFixture("resources")
+
+        val result = runImport(projectDir, outputDir, script = scriptWithoutApi("access\$collectAndroidVariants"))
+
+        assertFalse("library :feature" in result.output, result.output)
+        assertEquals(
+            listOf(
+                mapOf(
+                    "product" to "kotlin-lsp",
+                    "lost" to "all code features in dynamic feature and test modules",
+                    "api" to "AndroidVariants.collectAndroidVariants",
+                    "error" to "NoSuchMethodException",
+                )
+            ),
+            problems(),
+        )
+    }
+
+    @Test
+    fun writesProblemOfVariantsOfImportPlugin() {
+        val projectDir = copyFixture("resources")
+
+        runImport(projectDir, outputDir, script = changedScript("it.getMethod('getAndroidVariants'", "it.getMethod('removedApi'"))
+
+        assertEquals("AndroidVariants.getAndroidVariants", problems().single()["api"])
+    }
+
+    @Test
+    fun writesProblemOfPluginManager() {
+        val projectDir = copyFixture("resources")
+
+        val result = runImport(projectDir, outputDir, script = scriptWithoutApi("idMappings"))
+
+        assertFalse("library :feature" in result.output, result.output)
+        assertEquals("Gradle 9.7.0", problems().single()["product"])
+        assertEquals("NoSuchFieldException", problems().single()["error"])
+    }
+
+    @Test
+    fun writesProblemOfPluginIdWithNoEffect() {
+        val projectDir = copyFixture("resources")
+
+        runImport(projectDir, outputDir, script = changedScript("mappings.put(", "new HashMap(mappings).put("))
+
+        assertEquals("The plugin ID has no effect", problems().single()["error"])
+    }
+
+    @Test
+    fun writesMissingImportPluginOnlyInImport() {
+        val projectDir = copyFixture("resources")
+        File(projectDir, "build.gradle.kts").appendText("\ntasks.register(\"prepareKotlinIdeaImport\")\n")
+
+        runInitScript(projectDir, outputDir)
+        assertEquals(emptyList<Map<String, String>>(), problems())
+        runInitScript(projectDir, outputDir, tasks = listOf("prepareKotlinIdeaImport"))
+
+        assertEquals("The import plugin is missing", problems().single()["error"])
+    }
+
+    @Test
     fun marksImportOfOldGradleWithNoProblem() {
         val projectDir = copyFixture("jvm-only")
         outputDir.mkdirs()

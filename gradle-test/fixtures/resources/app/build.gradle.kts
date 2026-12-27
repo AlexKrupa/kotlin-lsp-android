@@ -5,6 +5,7 @@ plugins {
 android {
     namespace = "com.example.app"
     compileSdk = 36
+    dynamicFeatures += ":feature"
     defaultConfig {
         minSdk = 24
         resValue("string", "from.res.value", "value")

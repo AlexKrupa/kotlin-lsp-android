@@ -15,4 +15,4 @@ dependencyResolutionManagement {
 
 rootProject.name = "resources-fixture"
 
-include(":app", ":lib")
+include(":app", ":e2e", ":feature", ":lib")

@@ -23,7 +23,8 @@ func TestHasSameNamesAsAGP(t *testing.T) {
 		t.Fatal(err)
 	}
 	command := exec.Command(gradlew, "-q", "-p", project,
-		":app:processDebugResources", ":app:processDebugAndroidTestResources", ":lib:generateDebugRFile")
+		":app:processDebugResources", ":app:processDebugAndroidTestResources", ":lib:generateDebugRFile",
+		":feature:processDebugResources", ":feature:processDebugAndroidTestResources", ":e2e:processDebugResources")
 	// AGP fails when ANDROID_SDK_ROOT and ANDROID_HOME name different SDKs.
 	command.Env = append(os.Environ(), "ANDROID_SDK_ROOT="+os.Getenv("ANDROID_HOME"))
 	if output, err := command.CombinedOutput(); err != nil {
@@ -43,6 +44,12 @@ func TestHasSameNamesAsAGP(t *testing.T) {
 	appTest.ExtraNames = appMain.ExtraNames
 	f.list(
 		module{Path: ":app", Main: appMain, AndroidTest: appTest},
+		module{
+			Path:        ":feature",
+			Main:        set("com.example.feature", "feature/src/main/res"),
+			AndroidTest: set("com.example.feature.test", "feature/src/androidTest/res"),
+		},
+		module{Path: ":e2e", Main: set("com.example.e2e", "e2e/src/main/res")},
 		module{Path: ":lib", Main: set("com.example.lib", "lib/src/main/res")},
 	)
 	f.writeAll()
@@ -50,6 +57,9 @@ func TestHasSameNamesAsAGP(t *testing.T) {
 	tests := []struct{ module, sourceSet, namespace, jar string }{
 		{":app", "main", "com.example.app", "app/build/intermediates/*/debug/*/R.jar"},
 		{":app", "androidTest", "com.example.app.test", "app/build/intermediates/*/debugAndroidTest/*/R.jar"},
+		{":feature", "main", "com.example.feature", "feature/build/intermediates/*/debug/*/R.jar"},
+		{":feature", "androidTest", "com.example.feature.test", "feature/build/intermediates/*/debugAndroidTest/*/R.jar"},
+		{":e2e", "main", "com.example.e2e", "e2e/build/intermediates/*/debug/*/R.jar"},
 		{":lib", "main", "com.example.lib", "lib/build/intermediates/*/debug/*/R.jar"},
 	}
 	for _, test := range tests {

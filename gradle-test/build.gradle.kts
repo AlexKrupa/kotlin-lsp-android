@@ -7,6 +7,7 @@ repositories {
 }
 
 dependencies {
+    testImplementation(gradleApi())
     testImplementation(gradleTestKit())
     testImplementation(platform("org.junit:junit-bom:5.13.4"))
     testImplementation("org.junit.jupiter:junit-jupiter")
@@ -25,6 +26,7 @@ tasks.test {
     inputs.dir(fixtures).withPathSensitivity(PathSensitivity.RELATIVE)
     systemProperty("initScript", initScript.asFile.absolutePath)
     systemProperty("scriptModel", scriptModel.asFile.absolutePath)
+    systemProperty("fakeImportPlugin", sourceSets.test.get().java.destinationDirectory.get().asFile.absolutePath)
     systemProperty("fixtures", fixtures.asFile.absolutePath)
     // Outside of the temp dirs of the tests, so that the downloads of the fixture builds stay
     // between test runs.

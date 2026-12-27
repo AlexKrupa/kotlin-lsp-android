@@ -778,8 +778,8 @@ void addRClasses(Project project) {
         current.isFile() ? new File(libraryRClasses, current.text) : null
     }
     def moduleFolder = new File(outputPath, "r-src/${project.buildTreePath.replace(':', '~')}")
-    def isLibrary = project.pluginManager.hasPlugin('com.android.library')
-    def rClassTask = isLibrary ? 'GenerateLibraryRFileTask' : 'LinkApplicationAndroidResourcesTask'
+    def isApplication = project.pluginManager.hasPlugin('com.android.application')
+    def rClassTask = isApplication ? 'LinkApplicationAndroidResourcesTask' : 'GenerateLibraryRFileTask'
     def androidComponents = project.extensions.getByName('androidComponents')
     def rClassTaskType = internalApis.call(
         product: "AGP ${LspInternalApis.versionOf(androidComponents.class)}",
@@ -816,6 +816,91 @@ void addRClasses(Project project) {
     def compileOnlyNames = ['testCompileOnly', 'androidTestCompileOnly', 'testFixturesCompileOnly']
     project.configurations.named({ it in compileOnlyNames } as Spec<String>).configureEach {
         it.dependencies.add(project.dependencies.create(jars))
+    }
+}
+
+// The import of kotlin-lsp takes only modules with `com.android.application` or `com.android.library`.
+@Field
+final List<String> SKIPPED_PLUGINS = ['com.android.dynamic-feature', 'com.android.test']
+
+@Field
+final String LOST_WITH_SKIPPED_MODULES = 'all code features in dynamic feature and test modules'
+
+void addSkippedModulesToImport(Gradle gradle) {
+    // The separate run has no import plugin.
+    if ('lspLibrarySources' in rootOf(gradle).startParameter.taskNames) {
+        return
+    }
+    def modules = new LinkedHashMap<Project, String>()
+    gradle.allprojects { project ->
+        SKIPPED_PLUGINS.each { pluginId ->
+            project.pluginManager.withPlugin(pluginId) {
+                def isCollecting = callImportPlugin(project, 'collectAndroidVariants') {
+                    it.getMethod('access$collectAndroidVariants', Project).invoke(null, project)
+                    return true
+                }
+                if (!isCollecting) {
+                    return
+                }
+                try {
+                    def androidComponents = project.extensions.getByName('androidComponents')
+                    androidComponents.onVariants(androidComponents.selector().all(), { modules[project] = pluginId } as Action)
+                } catch (Throwable e) {
+                    project.logger.warn("kotlin-lsp-android: cannot add ${project.buildTreePath} to the import", e)
+                }
+            }
+        }
+    }
+    // Code of the build must not see the change, because it expects the extension of a library with this
+    // ID. A listener that is added this late runs after the listeners of the build scripts.
+    gradle.projectsEvaluated {
+        gradle.taskGraph.whenReady {
+            modules.each { project, pluginId ->
+                def hasVariants = callImportPlugin(project, 'getAndroidVariants') {
+                    if (!it.getMethod('getAndroidVariants', Project).invoke(null, project)) {
+                        throw new LspWrongResult('The import has no variants')
+                    }
+                    return true
+                }
+                if (hasVariants) {
+                    addLibraryPlugin(project, pluginId)
+                }
+            }
+        }
+    }
+}
+
+Object callImportPlugin(Project project, String function, Closure action) {
+    return internalApis.call(
+        product: 'kotlin-lsp',
+        lost: LOST_WITH_SKIPPED_MODULES,
+        api: "AndroidVariants.$function",
+    ) {
+        def plugin = project.gradle.plugins.find { it.class.name == 'com.jetbrains.ls.imports.gradle.IdeaGradleLspPlugin' }
+        if (plugin == null) {
+            throw new LspWrongResult('The import plugin is missing')
+        }
+        return action(plugin.class.classLoader.loadClass('com.jetbrains.ls.imports.gradle.model.builder.android.AndroidVariants'))
+    }
+}
+
+void addLibraryPlugin(Project project, String pluginId) {
+    internalApis.call(
+        product: "Gradle ${project.gradle.gradleVersion}",
+        lost: LOST_WITH_SKIPPED_MODULES,
+        api: 'DefaultPluginManager.idMappings',
+    ) {
+        def manager = project.pluginManager
+        def field = manager.class.classLoader.loadClass('org.gradle.api.internal.plugins.DefaultPluginManager').getDeclaredField('idMappings')
+        field.accessible = true
+        def mappings = field.get(manager)
+        // The call adds the key.
+        manager.hasPlugin('com.android.library')
+        def ownPlugin = mappings.find { it.key.id == pluginId }.value
+        mappings.put(mappings.keySet().find { it.id == 'com.android.library' }, ownPlugin)
+        if (!manager.hasPlugin('com.android.library') || !project.plugins.hasPlugin('com.android.library')) {
+            throw new LspWrongResult('The plugin ID has no effect')
+        }
     }
 }
 
@@ -985,6 +1070,7 @@ if (org.gradle.util.GradleVersion.current() < org.gradle.util.GradleVersion.vers
 
 internalApis.shareProblems(rootOf(gradle))
 hideRClassesFromTasks(gradle)
+addSkippedModulesToImport(gradle)
 
 gradle.allprojects { project ->
     // The server import runs no named tasks. It runs prepareKotlinIdeaImport in each project of
@@ -996,7 +1082,7 @@ gradle.allprojects { project ->
             project.logger.warn("kotlin-lsp-android: cannot add lspLibrarySources to the import of ${project.buildTreePath}", e)
         }
     }
-    ['com.android.application', 'com.android.library'].each { pluginId ->
+    (['com.android.application', 'com.android.library'] + SKIPPED_PLUGINS).each { pluginId ->
         project.pluginManager.withPlugin(pluginId) {
             try {
                 def selectedVariant = registerAndroidModuleTask(project)
