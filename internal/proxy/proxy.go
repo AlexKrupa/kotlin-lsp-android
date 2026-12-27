@@ -16,9 +16,9 @@ import (
 // ErrServerClosed means that the server closed the connection before the client.
 var ErrServerClosed = errors.New("the server closed the connection")
 
-// Run copies messages between the client and the server. It calls imported after each Gradle import
-// that the server reports to this client. It calls check with the initialize response. If check
-// fails, Run sends the error to the client and ends.
+// Run copies messages between the client and the server. It replaces locations in R.java with the XML.
+// It calls imported after each Gradle import that the server reports to this client. It calls check
+// with the initialize response. If check fails, Run sends the error to the client and ends.
 func Run(clientIn io.Reader, clientOut io.Writer, conn net.Conn, workspace lsp.Workspace, check func(response []byte) error, imported func(failed bool)) error {
 	defer conn.Close()
 	done := make(chan error, 2)
@@ -55,7 +55,7 @@ func copyToClient(conn net.Conn, clientOut io.Writer, initializeIDs <-chan json.
 		if failed, found := lsp.ImportEnd(body); found {
 			imported(failed)
 		}
-		if err := lsp.WriteMessage(clientOut, body); err != nil {
+		if err := lsp.WriteMessage(clientOut, locateResources(body)); err != nil {
 			return fmt.Errorf("send server message to client: %w", err)
 		}
 	}

@@ -135,11 +135,23 @@ func TestRealServer(t *testing.T) {
 				t.Errorf("%s has unresolved names: %s", path, got)
 			}
 		}
-		moduleClasses := project.cacheDir + "/r-src/"
-		assertContains(t, editor.definition(t, mainPath, "title"), moduleClasses+"~app/main/com/example/app/R.java")
-		assertContains(t, editor.definition(t, mainTestPath, "lib_title"), moduleClasses+"~lib/main/com/example/lib/R.java")
-		assertContains(t, editor.definition(t, androidTestPath, "only_in_test"), moduleClasses+"~app/androidTest/com/example/app/test/R.java")
 		assertContains(t, editor.definition(t, mainTestPath, "accessibility_custom_action_0"), project.cacheDir+"/library-sources/r-classes/")
+	})
+	t.Run("finds the XML of a resource", func(t *testing.T) {
+		for _, test := range []struct {
+			path, name, resourcePath string
+			lineIndex                int
+		}{
+			{mainPath, "title", "app/src/main/res/values/strings.xml", 1},
+			{mainPath, "main_layout", "app/src/main/res/layout/main_layout.xml", 0},
+			{mainTestPath, "lib_title", "lib/src/main/res/values/strings.xml", 1},
+			{androidTestPath, "only_in_test", "app/src/androidTest/res/values/strings.xml", 1},
+		} {
+			locations := editor.definitions(t, test.path, test.name)
+			if len(locations) != 1 || locations[0].URI != editor.uri(test.resourcePath) || locations[0].Range.Start.Line != test.lineIndex {
+				t.Errorf("definition of %s = %v, want the line %d of %s", test.name, locations, test.lineIndex, test.resourcePath)
+			}
+		}
 	})
 	t.Run("reads the compiler options of an Android module", func(t *testing.T) {
 		assertContains(t, editor.diagnostics(t, mainPath), "OPT_IN_USAGE_ERROR")
@@ -238,8 +250,8 @@ func TestRealServer(t *testing.T) {
 		assertContains(t, linkedEditor.definition(t, mainPath, "flavorName"), linked.root+"/app/src/prod/kotlin/com/example/app/Moved.kt")
 		assertContains(t, editor.definition(t, mainPath, "guarded()"), project.root+"/"+libPath)
 		assertContains(t, linkedEditor.definition(t, mainPath, "guarded()"), linked.root+"/"+libPath)
-		assertContains(t, editor.definition(t, mainTestPath, "lib_title"), project.cacheDir+"/r-src/")
-		assertContains(t, linkedEditor.definition(t, mainTestPath, "lib_title"), linked.cacheDir+"/r-src/")
+		assertContains(t, editor.definition(t, mainTestPath, "lib_title"), project.root+"/lib/src/main/res/")
+		assertContains(t, linkedEditor.definition(t, mainTestPath, "lib_title"), linked.root+"/lib/src/main/res/")
 		assertUnresolved(t, editor, mainPath, "fun branch() = R.string.only_in_linked")
 		assertResolved(t, linkedEditor, mainPath, "fun branch() = R.string.only_in_linked")
 		assertContains(t, editor.diagnostics(t, mainPath), "OPT_IN_USAGE_ERROR")
@@ -764,7 +776,12 @@ func (client *client) open(t *testing.T, path string) {
 }
 
 type location struct {
-	URI string `json:"uri"`
+	URI   string `json:"uri"`
+	Range struct {
+		Start struct {
+			Line int `json:"line"`
+		} `json:"start"`
+	} `json:"range"`
 }
 
 // waitForIndexing waits for a definition of the name, because the indexing of new files ends after the

@@ -1,9 +1,10 @@
 # kotlin-lsp-android
 
 `kotlin-lsp-android` helps Kotlin and Android projects in Neovim. A jump from project code into an
-Android library, the Android SDK, or the Gradle API opens the source file, not a `.class` stub. Go
-to definition, hover, and references also work in `.gradle.kts` files. You can select the
-Android build variant.
+Android library, the Android SDK, or the Gradle API opens the source file, not a `.class` stub. A new
+Android resource shows in `R` without a build, and a jump from its name opens the XML. Go to
+definition, hover, and references also work in `.gradle.kts` files. You can select the Android build
+variant.
 
 The repo has three parts:
 
