@@ -88,7 +88,8 @@ func fillMainCache(t *testing.T, mainRoot string) string {
 	writeFile(t, filepath.Join(mainCache, "library-sources", "gradle-scripts.json"), paths)
 	writeFile(t, filepath.Join(mainCache, "variants.json"), `{"modules":{}}`)
 	writeFile(t, filepath.Join(mainCache, "variant"), "demoDebug\n")
-	writeFile(t, filepath.Join(mainCache, "r-jars", "app.jar"), "jar")
+	writeFile(t, filepath.Join(mainCache, "library-sources", "modules.json"), paths)
+	writeFile(t, filepath.Join(mainCache, "library-sources", "r-classes", "a.jar"), "jar")
 	mainIndex := filepath.Join(filepath.Dir(mainCache), "jetbrains", "workspaces", "main-key")
 	rocks := filepath.Join(mainIndex, "index", "kotlin-server", "rocks", "v241")
 	writeFile(t, filepath.Join(rocks, "000001.sst"), "sst")
@@ -151,7 +152,7 @@ func TestCopyCacheReplacesPathsOfMainWorktree(t *testing.T) {
 		t.Fatal("CopyCache = false, want a copy")
 	}
 
-	for _, name := range []string{"workspace.json", "gradle-scripts.json"} {
+	for _, name := range []string{"workspace.json", "gradle-scripts.json", "modules.json"} {
 		content := readFile(t, filepath.Join(cacheDir, "library-sources", name))
 		for _, want := range []string{cacheDir + "/library-sources/java-sources/a", linkedRoot + "/app"} {
 			if !strings.Contains(content, want) {
@@ -164,28 +165,13 @@ func TestCopyCacheReplacesPathsOfMainWorktree(t *testing.T) {
 			}
 		}
 	}
-	for _, name := range []string{"variants.json", "variant", "r-jars/app.jar"} {
+	for _, name := range []string{"variants.json", "variant", "library-sources/r-classes/a.jar"} {
 		if !exists(filepath.Join(cacheDir, name)) {
 			t.Fatalf("%s is not copied", name)
 		}
 	}
 	if exists(filepath.Join(cacheDir, "index")) {
 		t.Fatal("the record of the main index is copied")
-	}
-}
-
-func TestCopyCacheSkipsRClassJarsOfOldFolder(t *testing.T) {
-	mainRoot, linkedRoot := newWorktrees(t)
-	fillMainCache(t, mainRoot)
-	writeFile(t, filepath.Join(root.CacheDir(mainRoot), "server.log"), "")
-	cacheDir := root.CacheDir(linkedRoot)
-
-	if !CopyCache(linkedRoot, cacheDir) {
-		t.Fatal("CopyCache = false, want a copy")
-	}
-
-	if exists(filepath.Join(cacheDir, "r-jars")) || !exists(filepath.Join(cacheDir, "variants.json")) {
-		t.Fatal("the copy has the r-jars of an old folder, or no variants.json")
 	}
 }
 

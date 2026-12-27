@@ -184,7 +184,7 @@ func connect(rootPath string) (*server.Client, lsp.Workspace, error) {
 	}
 	return client, lsp.Workspace{
 		Root: rootPath,
-		// Under the lock of the worktree: a later variant has no R jars yet.
+		// Under the lock of the worktree: a later variant has no R classes yet.
 		Projects:    sources.Projects(rootPath, cacheDir, read.JavaHome),
 		IndexSource: seed.IndexSource(rootPath, cacheDir, client),
 	}, nil

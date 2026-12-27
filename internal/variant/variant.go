@@ -53,7 +53,7 @@ func Set(rootPath, name string) error {
 	if !slices.Contains(names, name) {
 		return fmt.Errorf("unknown variant %q, known variants: %s", name, strings.Join(names, ", "))
 	}
-	// A client that starts now waits until the R jars of the new variant exist.
+	// A client that starts now waits until the R classes of the new variant exist.
 	worktree, err := server.OpenWorktree(rootPath)
 	if err != nil {
 		return err

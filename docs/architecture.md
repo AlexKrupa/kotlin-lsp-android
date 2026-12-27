@@ -26,7 +26,7 @@ flowchart LR
 | kotlin-lsp server | Analyzes the Kotlin code. It opens the workspace of a worktree at its first client and closes it, with its index, after the last one. Its environment is from the client that started it, without the cache folder, the variant, and the JDK of the root. It reads the library sources from `workspace.json`. It runs with `MallocLargeCache=0`, so that macOS does not keep the large memory blocks that the server frees. |
 | Seed | At the first start of a new linked worktree, copies the cache folder of the main worktree and replaces its paths. The index comes from the main worktree too, see [Index of a new worktree](#index-of-a-new-worktree). |
 | `variant set` | Saves the variant and starts the separate Gradle run. If the server in `<key>/server` still runs, it then connects a short client with the new variant. kotlin-lsp starts an import when the settings in `initialize` change, and all clients of the root get its result. The short client compares its settings with `<key>/settings`. If they are different, it waits for the end of the import and of its indexing. With no such server, no client starts. |
-| Gradle run | Runs the init script `gradle/lsp-library-sources.gradle`: before the first client of a worktree connects, at `variant set`, and in each server import. The separate run holds the lock of the root and uses its own copy of the script. It writes the library sources, the variants, and the `R` jars. In the server import, it gives each Android module a `compileKotlin` task with the Kotlin compiler options of the selected variant. |
+| Gradle run | Runs the init script `gradle/lsp-library-sources.gradle`: before the first client of a worktree connects, at `variant set`, and in each server import. The separate run holds the lock of the root and uses its own copy of the script. It writes the library sources, the variants, the list of the resource folders, and the `R` classes of the libraries. In the server import, it gives each Android module a `compileKotlin` task with the Kotlin compiler options of the selected variant. |
 | Watch process | Stops the server after the `idle-stop` time with no client, 1 hour by default. Stops it within a minute if no client is connected and none of its worktrees exists. While the server runs, removes the cache folder and the index of a deleted worktree at the second check in a row with no client of it. The checks are 1 minute apart, because the server closes the index files a moment after the disconnect. Writes the init script again when a kernel event (`kqueue`) reports a change of the server folder, because kotlin-lsp deletes the script after each import. Removes the caches of roots that no longer exist, and the server folders with no root. |
 | Neovim plugin | Starts the client again after the server closes the connection, moves library locations to sources, and does the name lookup in `.gradle.kts` files. |
 | Claude Code plugin | Starts the proxy for `.kt` and `.kts` files. |
@@ -49,7 +49,7 @@ git common folder.
 | `servers/<key>/watcher-checked` | The size of `server.log` that the check for the file watcher failure read |
 | `servers/<key>/watch.log` | Log of the watch process |
 | `servers/<key>/watch.lock` | The watch process holds this lock. The file has its process ID, for `kotlin-lsp restart`. |
-| `<key>/lock` | The lock of the root. `variant set` holds it until its Gradle run ends and its short client is connected, each other client until it is connected. Thus a client never starts with a variant whose `R` jars do not exist yet. |
+| `<key>/lock` | The lock of the root. `variant set` holds it until its Gradle run ends and its short client is connected, each other client until it is connected. Thus a client never starts with a variant whose `R` classes do not exist yet. |
 | `<key>/clients` | Each connected client of the root holds this lock shared |
 | `<key>/root` | The root path, for the cleanup |
 | `<key>/server` | The key and the process ID of the server that the last client connected to |
@@ -62,7 +62,9 @@ git common folder.
 | `<key>/variants.json` | The variants of each module |
 | `<key>/library-sources/workspace.json` | The libraries with their sources, for the server |
 | `<key>/library-sources/gradle-scripts.json` | The Gradle script model |
-| `<key>/r-jars/<variant>/<module>/R.jar` | The `R` jar of each library module. `<variant>` is the selected variant of the module. A server reads a jar at a path only once. With no `r-jars` folder, the jars are built before the next first client of the worktree connects. |
+| `<key>/library-sources/modules.json` | The resource folders of each Android module, for the selected variant |
+| `<key>/library-sources/r-classes/` | A jar with the `R` classes of all libraries. A server reads a jar at a path only once, so a new content gets a new name. `current.txt` has the name of the last one. |
+| `<key>/r-src/<module>/` | `R.java` of the module and of its `androidTest`, as source folders of the server import. The binary writes them before the first client of the worktree connects. |
 | `<key>/download-started` | Has the time of `missing-sources.json` at the last start of the download. A newer list starts the download again. |
 | `<key>/last-import` | The time of the last import. The script model runs only after a new import. |
 | `download.log` | Log of the background downloads of the Android SDK and Gradle sources |
@@ -114,7 +116,7 @@ A linked worktree with no index gets the index of the main worktree in one of tw
 
 An older version of the binary kept the files of the server in `<key>/`. The file `<key>/server.log`
 marks such a folder. The next client stops the old server and saves the index folder from the log.
-Then it deletes the old files and the `r-jars` folder, which had one path for all variants.
+Then it deletes the old files.
 
 ## Automatic imports
 
@@ -131,8 +133,7 @@ change. The binary cannot change this behavior. The facts below are for kotlin-l
   `touch` of `app/build.gradle.kts` starts a full Gradle import.
 - An event starts the import of its target after 500 ms with no new event. The time is fixed in the
   server. No `initialize` option or system property changes it or turns off the imports.
-- The other files in `library-sources` never start an import: `gradle-scripts.json`, `fragments/`,
-  `java-sources/`, `gradle-home.txt`, and temporary files.
+- The other files in `library-sources` never start an import.
 - For a change of `workspace.json`, the server gets no event. It finds the change only at a
   rescan.
 
@@ -167,7 +168,6 @@ time starts at the start of the client. In all runs of this section, each worktr
 | First definition result, with a warm-up | 2.9 s |
 | First definition result, without a warm-up | 4.6 s |
 | Warm-up of a new worktree with a copy of the main caches | 13 s |
-| `R` jars, with a warm Gradle daemon and no changes (384 tasks of 32 modules) | about 2 s |
 | `script-model`, with a running Gradle daemon | about 1 s |
 
 kotlin-lsp 271.3588.0 sends `intellij/ready-for-test` only after the diagnostics are ready. With

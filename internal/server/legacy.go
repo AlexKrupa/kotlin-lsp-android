@@ -15,8 +15,7 @@ import (
 // The log is the mark of an older folder, so migrateLegacy deletes it last.
 const legacyMark = "server.log"
 
-// The files of the server, and `r-jars`, which had one path for all variants.
-var legacyNames = []string{"r-jars", "port", "pid", "clients", "watch.lock", "watch.log", "watcher-checked", "system", ".app.lock"}
+var legacyNames = []string{"port", "pid", "clients", "watch.lock", "watch.log", "watcher-checked", "system", ".app.lock"}
 
 // The older binary read the index folder from this line of the log of kotlin-lsp:
 // `Index directory: <index folder>/index/kotlin-server`.
@@ -25,14 +24,14 @@ const (
 	legacyIndexSuffix = "/index/kotlin-server"
 )
 
-func IsLegacy(cacheDir string) bool {
+func isLegacy(cacheDir string) bool {
 	return exists(filepath.Join(cacheDir, legacyMark))
 }
 
 // migrateLegacy stops the old server and keeps the index folder of the root. The caller holds the
 // lock of cacheDir, which was the start lock of the older binary.
 func migrateLegacy(cacheDir string) error {
-	if !IsLegacy(cacheDir) {
+	if !isLegacy(cacheDir) {
 		return nil
 	}
 	if _, err := stopWithWatch(cacheDir); err != nil {
@@ -54,7 +53,7 @@ func migrateLegacy(cacheDir string) error {
 // stopLegacy returns the root whose old server it stopped, or "".
 func stopLegacy(cacheDir string) (string, error) {
 	rootPath, err := os.ReadFile(filepath.Join(cacheDir, rootFileName))
-	if err != nil || !IsLegacy(cacheDir) {
+	if err != nil || !isLegacy(cacheDir) {
 		return "", nil
 	}
 	lock, err := lockFolder(cacheDir, syscall.LOCK_EX)
@@ -73,7 +72,7 @@ func stopLegacy(cacheDir string) (string, error) {
 }
 
 func legacyRuns(cacheDir string) bool {
-	return IsLegacy(cacheDir) && runs(cacheDir)
+	return isLegacy(cacheDir) && runs(cacheDir)
 }
 
 func legacyIndexDir(cacheDir string) (string, bool) {

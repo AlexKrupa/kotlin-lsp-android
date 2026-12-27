@@ -17,10 +17,10 @@ import (
 )
 
 // CopyCache copies library-sources after these items, because its workspace.json marks a complete cache.
-var sharedItems = []string{"variants.json", "variant", "r-jars", "missing-sources.json"}
+var sharedItems = []string{"variants.json", "variant", "missing-sources.json"}
 
 // The files of library-sources with absolute paths of the root and of the cache folder.
-var pathFiles = []string{"workspace.json", "gradle-scripts.json"}
+var pathFiles = []string{"workspace.json", "gradle-scripts.json", "modules.json"}
 
 // MainCache returns the cache folder of the same Gradle root in the main worktree.
 func MainCache(rootPath string) (string, bool) {
@@ -98,10 +98,6 @@ func copyCache(mainRoot, mainCache, rootPath, cacheDir string) error {
 		return fmt.Errorf("create cache folder %s: %w", cacheDir, err)
 	}
 	for _, name := range sharedItems {
-		// An older binary had one path for the jars of all variants.
-		if name == "r-jars" && server.IsLegacy(mainCache) {
-			continue
-		}
 		source := filepath.Join(mainCache, name)
 		if _, err := os.Stat(source); errors.Is(err, fs.ErrNotExist) {
 			continue

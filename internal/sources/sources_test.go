@@ -1,6 +1,7 @@
 package sources
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -100,7 +101,7 @@ func TestPrepareRunsGradlewWithScriptAndSettingsOfWorktree(t *testing.T) {
 	resolvedRoot, _ := filepath.EvalSymlinks(root)
 	command := resolvedRoot + "|-q -I " + filepath.Join(cacheDir, "lsp-library-sources.gradle")
 	settings := "|" + cacheDir + "|/zulu-21|1\n"
-	want := command + " lspLibrarySources" + settings + command + " lspRClassJars --continue" + settings
+	want := command + " lspLibrarySources" + settings
 	if string(content) != want {
 		t.Fatalf("gradlew call = %q, want %q", content, want)
 	}
@@ -127,53 +128,90 @@ func TestPrepareReportsFailedGradlew(t *testing.T) {
 	}
 }
 
-func TestPrepareIgnoresFailedRClassJarsAfterLibrarySources(t *testing.T) {
-	root := t.TempDir()
-	report := filepath.Join(root, "report")
-	fakeGradlew(t, root, `echo "$4" >> `+report+`; [ "$4" = lspLibrarySources ]`)
+const moduleList = `{"modules": [{"path": ":app", "main": {"namespace": "com.example", "resourceFolders": [], "extraNames": [{"type": "string", "name": "%s"}]}}]}`
 
-	err := Prepare(root, t.TempDir(), "")
+func moduleListWith(name string) string {
+	folder := `"$KOTLIN_LSP_ANDROID_OUTPUT/library-sources"`
+	return "mkdir -p " + folder + " && echo '" + fmt.Sprintf(moduleList, name) + "' > " + folder + "/modules.json"
+}
 
-	content, _ := os.ReadFile(report)
-	if string(content) != "lspLibrarySources\nlspRClassJars\n" {
-		t.Fatalf("gradlew tasks = %q, want lspLibrarySources, then lspRClassJars", content)
-	}
+func assertAppHasName(t *testing.T, cacheDir, name string) {
+	t.Helper()
+	content, err := os.ReadFile(filepath.Join(cacheDir, "r-src", "~app", "main", "com", "example", "R.java"))
 	if err != nil {
-		t.Fatalf("error = %v, want none", err)
-	}
-}
-
-func TestPrepareMissingBuildsOnlyRClassJarsOnceForCacheWithoutThem(t *testing.T) {
-	root, cacheDir := t.TempDir(), t.TempDir()
-	writeWorkspaceJson(t, cacheDir)
-	report := filepath.Join(root, "report")
-	fakeGradlew(t, root, `echo "$4" >> `+report+`; exit 3`)
-
-	for range 2 {
-		if err := PrepareMissing(root, cacheDir, ""); err != nil {
-			t.Fatal(err)
-		}
-	}
-
-	if content, _ := os.ReadFile(report); string(content) != "lspRClassJars\n" {
-		t.Fatalf("gradlew tasks = %q, want one run of lspRClassJars", content)
-	}
-}
-
-func TestPrepareMissingRunsBothTasksWithoutWorkspaceJson(t *testing.T) {
-	root, cacheDir := t.TempDir(), t.TempDir()
-	if err := os.Mkdir(filepath.Join(cacheDir, "r-jars"), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	report := filepath.Join(root, "report")
-	fakeGradlew(t, root, `echo "$4" >> `+report)
+	if !strings.Contains(string(content), " "+name+" ") {
+		t.Fatalf("R.java = %s, want the name %s", content, name)
+	}
+}
+
+func TestPrepareWritesRClassesOfNewModuleList(t *testing.T) {
+	root, cacheDir := t.TempDir(), t.TempDir()
+	for _, name := range []string{"first", "second"} {
+		fakeGradlew(t, root, moduleListWith(name))
+
+		if err := Prepare(root, cacheDir, ""); err != nil {
+			t.Fatal(err)
+		}
+
+		assertAppHasName(t, cacheDir, name)
+	}
+}
+
+func TestPrepareMissingWritesRClassesWithNoGradleRunForCompleteCache(t *testing.T) {
+	root, cacheDir := t.TempDir(), t.TempDir()
+	writeWorkspaceJson(t, cacheDir)
+	if err := os.WriteFile(ModuleListFile(cacheDir), fmt.Appendf(nil, moduleList, "title"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	fakeGradlew(t, root, "exit 3")
 
 	if err := PrepareMissing(root, cacheDir, ""); err != nil {
 		t.Fatal(err)
 	}
 
-	if content, _ := os.ReadFile(report); string(content) != "lspLibrarySources\nlspRClassJars\n" {
-		t.Fatalf("gradlew tasks = %q, want lspLibrarySources, then lspRClassJars", content)
+	assertAppHasName(t, cacheDir, "title")
+}
+
+func TestPrepareMissingUpdatesCacheOfOlderVersion(t *testing.T) {
+	root, cacheDir := t.TempDir(), t.TempDir()
+	writeWorkspaceJson(t, cacheDir)
+	oldJars := filepath.Join(cacheDir, "r-jars", "debug", "lib")
+	if err := os.MkdirAll(oldJars, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	fakeGradlew(t, root, moduleListWith("title"))
+
+	if err := PrepareMissing(root, cacheDir, ""); err != nil {
+		t.Fatal(err)
+	}
+
+	assertAppHasName(t, cacheDir, "title")
+	if exists(filepath.Join(cacheDir, "r-jars")) {
+		t.Fatal("the cache folder has r-jars after the update")
+	}
+}
+
+func TestPrepareMissingKeepsOnlyCurrentLibraryJar(t *testing.T) {
+	root, cacheDir := t.TempDir(), t.TempDir()
+	folder := filepath.Join(cacheDir, "library-sources", "r-classes")
+	if err := os.MkdirAll(folder, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for name, content := range map[string]string{"old.jar": "", "new.jar": "", "current.txt": "new.jar"} {
+		if err := os.WriteFile(filepath.Join(folder, name), []byte(content), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	fakeGradlew(t, root, "")
+
+	if err := PrepareMissing(root, cacheDir, ""); err != nil {
+		t.Fatal(err)
+	}
+
+	if exists(filepath.Join(folder, "old.jar")) || !exists(filepath.Join(folder, "new.jar")) {
+		t.Fatal("the folder has the old jar, or no current jar")
 	}
 }
 

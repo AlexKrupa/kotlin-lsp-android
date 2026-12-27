@@ -22,7 +22,6 @@ func legacyFolder(t *testing.T, rootPath string) string {
 	writeFile(t, filepath.Join(cacheDir, "server.log"), legacyLog)
 	writeFile(t, filepath.Join(cacheDir, "variant"), "prodDebug\n")
 	writeFile(t, filepath.Join(cacheDir, "library-sources", "workspace.json"), "{}")
-	writeFile(t, filepath.Join(cacheDir, "r-jars", "lib", "R.jar"), "")
 	return cacheDir
 }
 
@@ -74,7 +73,7 @@ func TestOpenWorktreeStopsOldServerAndKeepsIndex(t *testing.T) {
 	if indexDir, _ := RecordedIndexDir(cacheDir); indexDir != "/caches/workspaces/d35e" {
 		t.Errorf("index folder = %q, want the folder of the old log", indexDir)
 	}
-	for _, name := range []string{"server.log", "r-jars", "port", "pid"} {
+	for _, name := range []string{"server.log", "port", "pid"} {
 		if exists(filepath.Join(cacheDir, name)) {
 			t.Errorf("the old %s still exists", name)
 		}

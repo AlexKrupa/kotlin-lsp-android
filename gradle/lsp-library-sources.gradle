@@ -10,17 +10,19 @@ import java.nio.file.SimpleFileVisitor
 import java.nio.file.StandardCopyOption
 import java.nio.file.StandardOpenOption
 import java.nio.file.attribute.BasicFileAttributes
+import java.security.MessageDigest
+import java.util.concurrent.Callable
 import java.util.zip.ZipEntry
 import java.util.zip.ZipFile
 import java.util.zip.ZipOutputStream
 import org.gradle.api.artifacts.ArtifactCollection
-import org.gradle.api.artifacts.Configuration
 import org.gradle.api.artifacts.component.ModuleComponentIdentifier
 import org.gradle.api.artifacts.component.ProjectComponentIdentifier
 import org.gradle.api.artifacts.result.ResolvedArtifactResult
 import org.gradle.api.artifacts.type.ArtifactTypeDefinition
 import org.gradle.api.attributes.Category
 import org.gradle.api.attributes.DocsType
+import org.gradle.api.tasks.util.PatternFilterable
 
 class LspFiles {
     // A reader never sees a partial file.
@@ -94,6 +96,13 @@ abstract class LspLibrarySourcesModuleTask extends DefaultTask {
     @PathSensitive(PathSensitivity.ABSOLUTE)
     abstract ConfigurableFileCollection getFileDependencies()
 
+    @InputFiles
+    @PathSensitive(PathSensitivity.ABSOLUTE)
+    abstract ConfigurableFileCollection getClassesJars()
+
+    @Input
+    abstract MapProperty<String, Map<String, Object>> getSourceSets()
+
     @Input
     abstract Property<String> getModulePath()
 
@@ -112,12 +121,14 @@ abstract class LspLibrarySourcesModuleTask extends DefaultTask {
     void write() {
         try {
             LspFiles.writeAtomically(moduleFile.get().asFile, [
-                path      : modulePath.get(),
-                variants  : variants.getOrElse([]),
-                selected  : selectedVariant.getOrNull(),
-                libraries : libraries(),
-                sdks      : sdks.get(),
-                gradleApis: gradleApis(),
+                path       : modulePath.get(),
+                variants   : variants.getOrElse([]),
+                selected   : selectedVariant.getOrNull(),
+                libraries  : libraries(),
+                sdks       : sdks.get(),
+                gradleApis : gradleApis(),
+                classesJars: classesJars.files*.absolutePath,
+                sourceSets : sourceSets.get(),
             ])
         } catch (Throwable e) {
             logger.warn("kotlin-lsp-android: cannot write the libraries of ${modulePath.get()}. The old files stay.", e)
@@ -239,7 +250,8 @@ abstract class LspLibrarySourcesTask extends DefaultTask {
 
     Map fragment() {
         def fragment = [modules: new TreeMap<String, List<String>>(), selected: new TreeMap<String, String>(),
-                        libraries: LspRoots.empty(), sdks: LspRoots.empty(), gradleApis: LspRoots.empty()]
+                        libraries: LspRoots.empty(), sdks: LspRoots.empty(), gradleApis: LspRoots.empty(),
+                        classesJars: new TreeSet<String>(), sourceSets: new TreeMap<String, Map>()]
         moduleFiles.files.findAll { it.exists() }.each { file ->
             def module = new JsonSlurper().parse(file)
             if (module.variants) {
@@ -248,6 +260,10 @@ abstract class LspLibrarySourcesTask extends DefaultTask {
             if (module.selected != null) {
                 fragment.selected[module.path] = module.selected
             }
+            if (module.sourceSets) {
+                fragment.sourceSets[module.path] = module.sourceSets
+            }
+            fragment.classesJars.addAll(module.classesJars ?: [])
             ['libraries', 'sdks', 'gradleApis'].each { LspRoots.addAll(fragment[it], module[it]) }
         }
         return fragment
@@ -274,12 +290,21 @@ abstract class LspLibrarySourcesTask extends DefaultTask {
         def modules = new TreeMap<String, List<String>>()
         def selected = new TreeMap<String, String>()
         def merged = [libraries: LspRoots.empty(), sdks: LspRoots.empty(), gradleApis: LspRoots.empty()]
+        def classesJars = new TreeSet<String>()
+        def sourceSets = new TreeMap<String, Map>()
         fragments.listFiles().findAll { it.name.endsWith('.json') }.each { file ->
             def fragment = new JsonSlurper().parse(file)
             modules.putAll(fragment.modules)
             selected.putAll(fragment.selected)
             merged.each { kind, roots -> LspRoots.addAll(roots, fragment[kind]) }
+            // An older script wrote neither.
+            classesJars.addAll(fragment.classesJars ?: [])
+            sourceSets.putAll(fragment.sourceSets ?: [:])
         }
+        writeLibraryRClasses(new File(librarySources, 'r-classes'), classesJars)
+        LspFiles.writeAtomically(new File(librarySources, 'modules.json'), [
+            modules: sourceSets.collect { path, sets -> [path: path] + sets },
+        ])
 
         def libraries = new TreeMap<String, List<Map>>()
         def missingPlatforms = new TreeSet<String>()
@@ -328,6 +353,38 @@ abstract class LspLibrarySourcesTask extends DefaultTask {
         def lastImport = new File(outputDir, 'last-import')
         lastImport.createNewFile()
         lastImport.setLastModified(System.currentTimeMillis())
+    }
+
+    // The server reads a jar at a path only once.
+    void writeLibraryRClasses(File folder, Set<String> classesJars) {
+        // A missing jar can come back at the same path.
+        def inputs = classesJars.collect { "$it ${new File(it).length()} ${new File(it).lastModified()}" }
+        def hash = MessageDigest.getInstance('SHA-256').digest(inputs.join('\n').getBytes(StandardCharsets.UTF_8))
+        def jar = new File(folder, "${hash.encodeHex().toString().substring(0, 16)}.jar")
+        if (!jar.isFile()) {
+            folder.mkdirs()
+            def temp = File.createTempFile(jar.name, '.tmp', folder)
+            new ZipOutputStream(temp.newOutputStream()).withCloseable { output ->
+                def names = new HashSet<String>()
+                classesJars.each { copyRClasses(it, names, output) }
+            }
+            Files.move(temp.toPath(), jar.toPath(), StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE)
+        }
+        LspFiles.writeTextAtomically(new File(folder, 'current.txt'), jar.name)
+    }
+
+    void copyRClasses(String classesJar, Set<String> names, ZipOutputStream output) {
+        try {
+            new ZipFile(classesJar).withCloseable { zip ->
+                zip.entries().findAll { it.name ==~ /(.*\/)?R(\$\w+)?\.class/ && names.add(it.name) }.each { entry ->
+                    output.putNextEntry(new ZipEntry(entry.name))
+                    zip.getInputStream(entry).withCloseable { output << it }
+                    output.closeEntry()
+                }
+            }
+        } catch (IOException e) {
+            logger.warn("kotlin-lsp-android: cannot read the R classes of $classesJar", e)
+        }
     }
 
     static List<Map> rootsOf(Collection<String> classes, Collection<String> sources) {
@@ -466,14 +523,10 @@ void registerModuleTask(Project project, Action<LspLibrarySourcesModuleTask> con
 
 // Returns the selected variant, or no value for a module with no variants.
 Provider<String> registerAndroidModuleTask(Project project) {
-    def variants = new LinkedHashMap<String, List<Configuration>>()
+    def variants = new LinkedHashMap<String, Object>()
     def androidComponents = project.extensions.getByName('androidComponents')
     androidComponents.onVariants(androidComponents.selector().all(), { variant ->
-        try {
-            variants[variant.name] = [variant.compileConfiguration] + variant.nestedComponents*.compileConfiguration
-        } catch (Throwable e) {
-            project.logger.warn("kotlin-lsp-android: cannot read the variant ${variant.name} of ${project.buildTreePath}", e)
-        }
+        variants[variant.name] = variant
     } as Action)
     def requested = project.providers.gradleProperty('lsp.android.variant')
         .orElse(project.providers.systemProperty('lsp.android.variant'))
@@ -483,7 +536,12 @@ Provider<String> registerAndroidModuleTask(Project project) {
         def selected = selectedVariant.getOrNull()
         task.variants.set(variants.keySet().toList())
         task.selectedVariant.set(selected)
-        variants.getOrDefault(selected, []).each { configuration ->
+        def variant = variants[selected]
+        def components = variant == null ? [] : [variant] + variant.nestedComponents
+        task.sourceSets.set(sourceSets(project, variant))
+        components.each { component ->
+            def configuration = component.compileConfiguration
+            def isMain = component == variant
             def classpath = configuration.incoming.artifactView { view ->
                 view.attributes { it.attribute(ArtifactTypeDefinition.ARTIFACT_TYPE_ATTRIBUTE, 'jar') }
                 view.componentFilter { it instanceof ModuleComponentIdentifier }
@@ -509,6 +567,13 @@ Provider<String> registerAndroidModuleTask(Project project) {
                 artifacts.collect { LspLibrarySourcesModuleTask.coordinate(it) }.unique().collect { dependencies.create("$it:sources@jar") }
             })
             def classifierSources = classified.incoming.artifactView { it.lenient(true) }.artifacts
+            // For an Android library, AGP adds its R classes to this jar.
+            task.classesJars.from(configuration.incoming.artifactView { view ->
+                view.attributes { it.attribute(ArtifactTypeDefinition.ARTIFACT_TYPE_ATTRIBUTE, 'android-classes-jar') }
+                // The file dependencies of the tests include the jar that these files go into.
+                view.componentFilter { it instanceof ModuleComponentIdentifier || (isMain && !(it instanceof ProjectComponentIdentifier)) }
+                view.lenient(true)
+            }.files)
             task.classpaths.add(classpath)
             task.sourceJars.add(sources)
             task.classifierSourceJars.add(classifierSources)
@@ -519,31 +584,60 @@ Provider<String> registerAndroidModuleTask(Project project) {
     return selectedVariant
 }
 
-// The import of kotlin-lsp puts the R jar of the `process<Variant>Resources` task of an app on the
-// classpath, but does not build it. The filter by name does not create the other tasks.
-void addRClassJar(Project project, Provider<String> selectedVariant) {
-    project.rootProject.tasks.named('lspRClassJars') {
-        it.dependsOn({
-            def name = selectedVariant.map { "process${it.capitalize()}Resources".toString() }.getOrElse('')
-            project.tasks.named({ it == name } as Spec<String>)
-        })
+Map<String, Map<String, Object>> sourceSets(Project project, variant) {
+    if (variant == null) {
+        return [:]
+    }
+    try {
+        // The highest priority is first, as in AGP.
+        def names = ([variant.name, variant.buildType, variant.flavorName] + variant.productFlavors*.second).findAll { it }.unique()
+        def androidTest = variant.nestedComponents.find { it.name == "${variant.name}AndroidTest".toString() }
+        return [
+            main       : sourceSet(project, variant, names + 'main'),
+            androidTest: sourceSet(project, androidTest, names.collect { "androidTest${it.capitalize()}".toString() } + 'androidTest'),
+        ].findAll { it.value != null }
+    } catch (Throwable e) {
+        project.logger.warn("kotlin-lsp-android: cannot read the resource folders of ${project.buildTreePath}", e)
+        return [:]
     }
 }
 
-// The import of kotlin-lsp puts the R jar of a library only on the main variant, not on the tests.
-// The test classpaths get a copy. A jar in the build folder fails the import, because Gradle finds
-// the output of a task that no task depends on. Thus the separate run copies the jar to the output
-// folder. It is no Sync task, which deletes the jars of the nested modules `:lib:nested` in the folder
-// of `:lib`.
-void copyLibraryRClassJar(Project project, Provider<String> selectedVariant) {
-    def copy = project.tasks.register('lspRClassJar', Copy) { task ->
-        task.from({
-            def name = selectedVariant.map { "generate${it.capitalize()}RFile".toString() }.getOrElse('')
-            project.tasks.named({ it == name } as Spec<String>).collect { it.getRClassOutputJar() }
-        })
-        task.into(project.providers.environmentVariable('KOTLIN_LSP_ANDROID_OUTPUT').map { new File(it, rClassJarDir(project, selectedVariant)) })
+Map<String, Object> sourceSet(Project project, component, List<String> names) {
+    if (component?.sources?.res == null) {
+        return null
     }
-    project.rootProject.tasks.named('lspRClassJars') { it.dependsOn(copy) }
+    def android = project.extensions.getByName('android')
+    def folders = names.collectMany { android.sourceSets.findByName(it)?.res?.srcDirs ?: [] }
+    return [
+        namespace      : component.namespace.get(),
+        resourceFolders: (folders + generatedResourceFolders(project, component))*.absolutePath.unique(),
+        extraNames     : resValueNames(project, component),
+    ]
+}
+
+List<Map<String, String>> resValueNames(Project project, component) {
+    // With the feature off, AGP logs a warning for each read of `resValues`.
+    if (!("generate${component.name.capitalize()}ResValues".toString() in project.tasks.names)) {
+        return []
+    }
+    try {
+        return component.resValues.get().keySet().collect { [type: it.type, name: it.name] }
+    } catch (Throwable e) {
+        // A value can come from a task that did not run.
+        project.logger.warn("kotlin-lsp-android: cannot read the resValue names of ${component.name} of ${project.buildTreePath}", e)
+        return []
+    }
+}
+
+// Gradle gives the generated folders of `res.all` only after their tasks ran.
+Collection<File> generatedResourceFolders(Project project, component) {
+    try {
+        def generators = project.files(component.sources.res.all).buildDependencies.getDependencies(null)
+        return generators.collectMany { it.outputs.files.files }
+    } catch (Throwable e) {
+        project.logger.warn("kotlin-lsp-android: cannot read the generated resources of ${component.name} of ${project.buildTreePath}", e)
+        return []
+    }
 }
 
 // The import of kotlin-lsp reads the Kotlin compiler options, for example the opt-ins, only from
@@ -564,53 +658,111 @@ void addKotlinCompilerOptions(Project project, Provider<String> selectedVariant)
     }
 }
 
-// The server reads a jar at a path only once, so each variant has its own path.
-String rClassJarDir(Project project, Provider<String> selectedVariant) {
-    return "r-jars/${selectedVariant.getOrElse('')}${project.buildTreePath.replace(':', '/')}"
+// The server never reads a source folder that is missing at the import.
+void addSourceFolder(component, File folder) {
+    folder.mkdirs()
+    component.sources.java?.addStaticSourceDirectory(folder.absolutePath)
 }
 
-// The import of kotlin-lsp puts the R jars only on the main variant. The test components get the
-// same R classes as the compile classpath of Gradle: the module, its direct project dependencies,
-// then only their `api` dependencies.
-void addRClassJarsToClasspath(Project project) {
-    def outputDir = project.providers.environmentVariable('KOTLIN_LSP_ANDROID_OUTPUT')
+void addRClasses(Project project) {
+    def outputPath = project.providers.environmentVariable('KOTLIN_LSP_ANDROID_OUTPUT').getOrNull()
+    if (outputPath == null) {
+        return
+    }
+    def libraryRClasses = new File(outputPath, 'library-sources/r-classes')
+    def libraryJar = project.provider {
+        def current = new File(libraryRClasses, 'current.txt')
+        current.isFile() ? new File(libraryRClasses, current.text) : null
+    }
+    def moduleFolder = new File(outputPath, "r-src/${project.buildTreePath.replace(':', '~')}")
+    def isLibrary = project.pluginManager.hasPlugin('com.android.library')
+    def rClassTask = isLibrary ? 'GenerateLibraryRFileTask' : 'LinkApplicationAndroidResourcesTask'
     def androidComponents = project.extensions.getByName('androidComponents')
+    def rClassTaskType = androidComponents.class.classLoader.loadClass("com.android.build.gradle.internal.res.$rClassTask")
     androidComponents.onVariants(androidComponents.selector().all(), { variant ->
-        variant.nestedComponents.each { component ->
-            def jars = project.files({
-                rClassProjects(project, component.compileConfiguration)
-                    .findAll { it.extensions.extraProperties.has('lspSelectedVariant') }
-                    .collect { new File(outputDir.get(), "${rClassJarDir(it, it.extensions.extraProperties.get('lspSelectedVariant'))}/R.jar") }
-                    .findAll { it.isFile() }
-            })
-            // A nested component `<variant>UnitTest` has the configuration `test<Variant>CompileOnly`.
-            def prefix = component.name.substring(variant.name.length()).uncapitalize()
-            def name = "${prefix == 'unitTest' ? 'test' : prefix}${variant.name.capitalize()}CompileOnly".toString()
-            project.configurations.named({ it == name } as Spec<String>).configureEach {
-                it.dependencies.add(project.dependencies.create(jars))
+        try {
+            addSourceFolder(variant, new File(moduleFolder, 'main'))
+            variant.nestedComponents.findAll { it.name == "${variant.name}AndroidTest".toString() }.each {
+                addSourceFolder(it, new File(moduleFolder, 'androidTest'))
             }
+            // The import takes the R jar of the first task by name. The jar of the AGP task can be old.
+            project.tasks.register("androidLspRClasses${variant.name.capitalize()}", rClassTaskType) {
+                it.variantName = variant.name
+                it.getRClassOutputJar().set(project.layout.file(libraryJar))
+            }
+        } catch (Throwable e) {
+            project.logger.warn("kotlin-lsp-android: cannot add the R classes of ${variant.name} of ${project.buildTreePath}", e)
         }
     } as Action)
+
+    def jars = project.files({ libraryJar.present ? [libraryJar.get()] : [] })
+    def compileOnlyNames = ['testCompileOnly', 'androidTestCompileOnly', 'testFixturesCompileOnly']
+    project.configurations.named({ it in compileOnlyNames } as Spec<String>).configureEach {
+        it.dependencies.add(project.dependencies.create(jars))
+    }
 }
 
-Set<Project> rClassProjects(Project project, Configuration compileClasspath) {
-    def projects = new LinkedHashSet<Project>([project])
-    def next = projectDependencies(project, compileClasspath)
-    while (!next.isEmpty()) {
-        def dependency = next.remove(0)
-        if (projects.add(dependency) && dependency.extensions.extraProperties.has('lspSelectedVariant')) {
-            def variant = dependency.extensions.extraProperties.get('lspSelectedVariant').getOrNull()
-            def apiElements = dependency.configurations.findByName("${variant}ApiElements")
-            if (apiElements != null) {
-                next.addAll(projectDependencies(dependency, apiElements))
+class LspRClassFiles implements Spec<FileTreeElement>, Serializable {
+    String folder
+
+    @Override
+    boolean isSatisfiedBy(FileTreeElement element) {
+        return element.file.toPath().startsWith(folder)
+    }
+
+    // `FileCollection.filter` loses the relative paths, which changes the input.
+    Object remove(Object sources) {
+        switch (sources) {
+            case FileTree: return sources.matching { it.exclude(this) }
+            case ConfigurableFileCollection: return sources.from.collect { remove(it) }
+            case FileCollection: return sources
+            case Provider: return sources.map { remove(it) }
+            case Callable: return { remove(sources.call()) } as Callable
+            case Path: return sources.startsWith(folder) ? [] : sources
+            case Iterable: return sources.collect { remove(it) }
+            case Directory: return sources.asFile.toPath().startsWith(folder) ? [] : sources
+            case File: return sources.toPath().startsWith(folder) ? [] : sources
+            default: return sources
+        }
+    }
+}
+
+// With KSP or kapt, the import runs build tasks. They need the same inputs as in a build of the user.
+void hideRClassesFromTasks(Gradle gradle) {
+    def outputPath = System.getenv('KOTLIN_LSP_ANDROID_OUTPUT')
+    if (outputPath == null) {
+        return
+    }
+    def rClassFiles = new LspRClassFiles(folder: new File(outputPath, 'r-src').path)
+    gradle.taskGraph.whenReady { graph ->
+        graph.allTasks.each { task ->
+            try {
+                // For an archive of a copy task, the filter unpacks each file.
+                if (task instanceof PatternFilterable && !(task instanceof AbstractCopyTask)) {
+                    task.exclude(rClassFiles)
+                }
+                javaSourcesOf(task).findAll { it instanceof ConfigurableFileCollection }.each {
+                    try {
+                        it.setFrom(rClassFiles.remove(it))
+                    } catch (IllegalStateException e) {
+                        // With AGP 8, the kapt task has a final copy of the sources of its stubs task.
+                        task.logger.info("kotlin-lsp-android: cannot change the sources of ${task.path}", e)
+                    }
+                }
+            } catch (Throwable e) {
+                task.logger.warn("kotlin-lsp-android: cannot remove the R.java files from ${task.path}", e)
             }
         }
     }
-    return projects
 }
 
-List<Project> projectDependencies(Project project, Configuration configuration) {
-    return configuration.allDependencies.withType(ProjectDependency).collect { project.project(it.path) }
+// `PatternFilterable` does not filter the Java sources of Kotlin, KSP, and kapt.
+List<Object> javaSourcesOf(Task task) {
+    if (task.hasProperty('kspConfig')) {
+        return [task.kspConfig.javaSourceRoots]
+    }
+    def names = ['javaSources', 'additionalSources'] + (task instanceof PatternFilterable ? [] : ['source'])
+    return names.findAll { task.hasProperty(it) }.collect { task.property(it) }
 }
 
 // A missing SDK platform makes the AGP providers fail. The import must not fail, so the libraries
@@ -649,9 +801,6 @@ void registerJvmModuleTask(Project project) {
 System.setProperty('org.gradle.internal.GradleProjectBuilderOptions', 'omit_all_tasks')
 
 gradle.rootProject { root ->
-    // Only the separate run starts it, after `lspLibrarySources`: a missing library fails its task
-    // graph, and the import must not fail.
-    root.tasks.register('lspRClassJars')
     root.tasks.register('lspLibrarySources', LspLibrarySourcesTask) { task ->
         try {
             task.buildPath.set(root.buildTreePath)
@@ -671,11 +820,13 @@ gradle.rootProject { root ->
     }
 }
 
-// The APIs below need Gradle 9. An older Gradle gets no library sources, and its import still works.
+// The APIs below need Gradle 9. An older Gradle gets no library sources and no R classes, and its import still works.
 if (org.gradle.util.GradleVersion.current() < org.gradle.util.GradleVersion.version('9.0')) {
     logger.warn("kotlin-lsp-android: Gradle ${gradle.gradleVersion} is older than 9.0, no library sources")
     return
 }
+
+hideRClassesFromTasks(gradle)
 
 gradle.allprojects { project ->
     // The server import runs no named tasks. It runs prepareKotlinIdeaImport in each project of
@@ -691,16 +842,14 @@ gradle.allprojects { project ->
         project.pluginManager.withPlugin(pluginId) {
             try {
                 def selectedVariant = registerAndroidModuleTask(project)
-                project.extensions.extraProperties.set('lspSelectedVariant', selectedVariant)
-                addRClassJarsToClasspath(project)
                 addKotlinCompilerOptions(project, selectedVariant)
-                if (pluginId == 'com.android.application') {
-                    addRClassJar(project, selectedVariant)
-                } else {
-                    copyLibraryRClassJar(project, selectedVariant)
-                }
             } catch (Throwable e) {
                 project.logger.warn("kotlin-lsp-android: cannot add the libraries of ${project.buildTreePath}", e)
+            }
+            try {
+                addRClasses(project)
+            } catch (Throwable e) {
+                project.logger.warn("kotlin-lsp-android: cannot add the R classes of ${project.buildTreePath}", e)
             }
         }
     }

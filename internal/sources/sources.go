@@ -3,20 +3,18 @@ package sources
 import (
 	"errors"
 	"fmt"
-	"io/fs"
 	"os"
 	"os/exec"
 	"path/filepath"
-	"strings"
 
 	initscript "github.com/AlexKrupa/kotlin-lsp-android/gradle"
 	"github.com/AlexKrupa/kotlin-lsp-android/internal/environment"
 	"github.com/AlexKrupa/kotlin-lsp-android/internal/lsp"
+	"github.com/AlexKrupa/kotlin-lsp-android/internal/rclass"
 )
 
 func Exists(cacheDir string) bool {
-	_, err := os.Stat(WorkspaceFile(cacheDir))
-	return err == nil
+	return exists(WorkspaceFile(cacheDir))
 }
 
 // WorkspaceFile is the file of the json project. kotlin-lsp imports the workspace again when it
@@ -25,45 +23,61 @@ func WorkspaceFile(cacheDir string) string {
 	return filepath.Join(cacheDir, "library-sources", "workspace.json")
 }
 
-// PrepareMissing runs the init script only for the files that cacheDir does not have.
+// ModuleListFile has the resource folders of the Android modules.
+func ModuleListFile(cacheDir string) string {
+	return filepath.Join(cacheDir, "library-sources", "modules.json")
+}
+
+func RClassWriter(cacheDir string) *rclass.Writer {
+	return rclass.NewWriter(ModuleListFile(cacheDir), filepath.Join(cacheDir, "r-src"))
+}
+
+// PrepareMissing deletes old jars, so no server can use cacheDir during the call.
 func PrepareMissing(root, cacheDir, javaHome string) error {
-	if !Exists(cacheDir) {
-		return Prepare(root, cacheDir, javaHome)
+	removeErr := removeOldRClasses(cacheDir)
+	if Exists(cacheDir) && exists(ModuleListFile(cacheDir)) {
+		return errors.Join(removeErr, writeRClasses(cacheDir))
 	}
-	if _, err := os.Stat(rClassJarsDir(cacheDir)); errors.Is(err, fs.ErrNotExist) {
-		return buildRClassJars(root, cacheDir, javaHome)
-	}
-	return nil
+	return errors.Join(removeErr, Prepare(root, cacheDir, javaHome))
 }
 
-// Prepare runs the init script before the server starts, so that its first import finds the
-// library sources and the R jars. The R jars get a separate run, because a missing library fails
-// their task graph. Gradle writes to stderr, because stdout is the LSP channel.
+// After a failed run, Prepare writes the R classes from the last module list.
 func Prepare(root, cacheDir, javaHome string) error {
-	return errors.Join(
-		runTask(root, cacheDir, javaHome, "lspLibrarySources"),
-		buildRClassJars(root, cacheDir, javaHome),
-	)
+	return errors.Join(runTask(root, cacheDir, javaHome, "lspLibrarySources"), writeRClasses(cacheDir))
 }
 
-// buildRClassJars creates the folder before the run, so that PrepareMissing does not repeat a failed
-// run at each start. A failed run is no error: only R stays unresolved, and Gradle shows the cause on
-// stderr. With --continue, a failed module does not stop the jars of the other modules.
-func buildRClassJars(root, cacheDir, javaHome string) error {
-	if err := os.MkdirAll(rClassJarsDir(cacheDir), 0o755); err != nil {
-		return fmt.Errorf("create the folder of the R jars: %w", err)
+func writeRClasses(cacheDir string) error {
+	if !exists(ModuleListFile(cacheDir)) {
+		return nil
 	}
-	_ = runTask(root, cacheDir, javaHome, "lspRClassJars", "--continue")
-	return nil
+	return RClassWriter(cacheDir).WriteAll()
 }
 
-func rClassJarsDir(cacheDir string) string {
-	return filepath.Join(cacheDir, "r-jars")
+// Only an older version of the binary uses `r-jars`.
+func removeOldRClasses(cacheDir string) error {
+	errs := []error{os.RemoveAll(filepath.Join(cacheDir, "r-jars"))}
+	folder := filepath.Join(cacheDir, "library-sources", "r-classes")
+	current, err := os.ReadFile(filepath.Join(folder, "current.txt"))
+	if err != nil {
+		return errors.Join(errs...)
+	}
+	jars, _ := filepath.Glob(filepath.Join(folder, "*.jar"))
+	for _, jar := range jars {
+		if filepath.Base(jar) != string(current) {
+			errs = append(errs, os.Remove(jar))
+		}
+	}
+	return errors.Join(errs...)
+}
+
+func exists(path string) bool {
+	_, err := os.Stat(path)
+	return err == nil
 }
 
 // runTask uses a copy of the init script in cacheDir, because the server deletes its own copy after
-// each import.
-func runTask(root, cacheDir, javaHome string, arguments ...string) error {
+// each import. Gradle writes to stderr, because stdout is the LSP channel.
+func runTask(root, cacheDir, javaHome, task string) error {
 	scriptPath, err := initscript.Write(cacheDir)
 	if err != nil {
 		return err
@@ -72,13 +86,13 @@ func runTask(root, cacheDir, javaHome string, arguments ...string) error {
 	if _, err := os.Stat(gradlew); err != nil {
 		return fmt.Errorf("no gradlew in %s: %w", root, err)
 	}
-	command := exec.Command(gradlew, append([]string{"-q", "-I", scriptPath}, arguments...)...)
+	command := exec.Command(gradlew, "-q", "-I", scriptPath, task)
 	command.Dir = root
 	command.Env = environment.Gradle(cacheDir, javaHome)
 	command.Stdout = os.Stderr
 	command.Stderr = os.Stderr
 	if err := command.Run(); err != nil {
-		return fmt.Errorf("run %s %s in %s: %w", gradlew, strings.Join(arguments, " "), root, err)
+		return fmt.Errorf("run %s %s in %s: %w", gradlew, task, root, err)
 	}
 	return nil
 }

@@ -9,6 +9,7 @@ import (
 	"cmp"
 	"context"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/url"
 	"os"
@@ -38,6 +39,9 @@ const (
 	mainPath     = "app/src/main/kotlin/com/example/app/Main.kt"
 	mainTestPath = "app/src/test/kotlin/com/example/app/MainTest.kt"
 	libPath      = "lib/src/main/kotlin/com/example/lib/Lib.kt"
+
+	androidTestPath = "app/src/androidTest/kotlin/com/example/app/MainAndroidTest.kt"
+	demoStringsPath = "app/src/demo/res/values/strings.xml"
 )
 
 var projectFiles = map[string]string{
@@ -50,10 +54,30 @@ fun title() = R.string.title
 fun uri() = "https://example.com".toUri()
 fun flavor() = flavorName()
 fun withoutOptIn() = guarded()
+fun layout() = R.layout.main_layout
+fun libraryId() = androidx.core.R.id.accessibility_custom_action_0
 `,
 	mainTestPath: `package com.example.app
 
 fun libTitle() = com.example.lib.R.string.lib_title
+fun titleInTest() = R.string.title
+fun libraryIdInTest() = androidx.core.R.id.accessibility_custom_action_0
+`,
+	androidTestPath: `package com.example.app
+
+fun libTitleInTest() = com.example.lib.R.string.lib_title
+fun titleInTest() = R.string.title
+fun ownTitle() = com.example.app.test.R.string.only_in_test
+`,
+	"app/src/main/res/layout/main_layout.xml": `<LinearLayout/>
+`,
+	"app/src/androidTest/res/values/strings.xml": `<resources>
+    <string name="only_in_test">Test</string>
+</resources>
+`,
+	demoStringsPath: `<resources>
+    <string name="only_in_demo">Demo</string>
+</resources>
 `,
 	"app/src/demo/kotlin/com/example/app/Flavor.kt": `package com.example.app
 
@@ -94,7 +118,7 @@ func TestRealServer(t *testing.T) {
 	project.warmUp(t)
 
 	editor := project.connect(t)
-	for _, path := range []string{mainPath, mainTestPath, libPath} {
+	for _, path := range []string{mainPath, mainTestPath, androidTestPath, libPath} {
 		editor.open(t, path)
 	}
 	editor.waitForReady(t)
@@ -105,11 +129,17 @@ func TestRealServer(t *testing.T) {
 	t.Run("uses the selected variant", func(t *testing.T) {
 		assertContains(t, editor.definition(t, mainPath, "flavorName"), "/app/src/prod/")
 	})
-	t.Run("resolves the R class of an app", func(t *testing.T) {
-		assertContains(t, editor.definition(t, mainPath, "R.string"), "/prodDebug/processProdDebugResources/R.jar!/")
-	})
-	t.Run("runs the init script in its import", func(t *testing.T) {
-		assertContains(t, editor.definition(t, mainTestPath, "R.string"), project.cacheDir+"/r-jars/debug/lib/R.jar!/")
+	t.Run("resolves the R classes with no build", func(t *testing.T) {
+		for _, path := range []string{mainPath, mainTestPath, androidTestPath} {
+			if got := editor.diagnostics(t, path); strings.Contains(got, "UNRESOLVED") {
+				t.Errorf("%s has unresolved names: %s", path, got)
+			}
+		}
+		moduleClasses := project.cacheDir + "/r-src/"
+		assertContains(t, editor.definition(t, mainPath, "title"), moduleClasses+"~app/main/com/example/app/R.java")
+		assertContains(t, editor.definition(t, mainTestPath, "lib_title"), moduleClasses+"~lib/main/com/example/lib/R.java")
+		assertContains(t, editor.definition(t, androidTestPath, "only_in_test"), moduleClasses+"~app/androidTest/com/example/app/test/R.java")
+		assertContains(t, editor.definition(t, mainTestPath, "accessibility_custom_action_0"), project.cacheDir+"/library-sources/r-classes/")
 	})
 	t.Run("reads the compiler options of an Android module", func(t *testing.T) {
 		assertContains(t, editor.diagnostics(t, mainPath), "OPT_IN_USAGE_ERROR")
@@ -118,13 +148,13 @@ func TestRealServer(t *testing.T) {
 		}
 	})
 	t.Run("decompiles a class file", func(t *testing.T) {
-		uri := editor.definition(t, mainPath, "R.string")
+		uri := editor.definition(t, mainPath, "accessibility_custom_action_0")
 		result := editor.request(t, "workspace/executeCommand", map[string]any{"command": "decompile", "arguments": []string{uri}})
 		var decompiled struct{ Code, Language string }
 		if err := json.Unmarshal(result, &decompiled); err != nil {
 			t.Fatalf("decode %s: %v", result, err)
 		}
-		assertContains(t, decompiled.Code, "class R")
+		assertContains(t, decompiled.Code, "class id")
 		if decompiled.Language != "java" {
 			t.Errorf("language = %q, want java", decompiled.Language)
 		}
@@ -158,6 +188,7 @@ func TestRealServer(t *testing.T) {
 	// The function with no opt-in, at another line than in the main worktree.
 	linked.write(t, libPath, "package com.example.lib\n\nfun onlyInLinked() = 2\n\nfun guarded() = 1\n")
 	linked.moveFlavorName(t)
+	linked.write(t, "app/src/main/res/values-night/strings.xml", `<resources><string name="only_in_linked">Linked</string></resources>`)
 	linked.commit(t, "Linked")
 	linked.warmUp(t)
 	linkedEditor := linked.connect(t)
@@ -207,8 +238,10 @@ func TestRealServer(t *testing.T) {
 		assertContains(t, linkedEditor.definition(t, mainPath, "flavorName"), linked.root+"/app/src/prod/kotlin/com/example/app/Moved.kt")
 		assertContains(t, editor.definition(t, mainPath, "guarded()"), project.root+"/"+libPath)
 		assertContains(t, linkedEditor.definition(t, mainPath, "guarded()"), linked.root+"/"+libPath)
-		assertContains(t, editor.definition(t, mainTestPath, "R.string"), project.cacheDir+"/r-jars/")
-		assertContains(t, linkedEditor.definition(t, mainTestPath, "R.string"), linked.cacheDir+"/r-jars/")
+		assertContains(t, editor.definition(t, mainTestPath, "lib_title"), project.cacheDir+"/r-src/")
+		assertContains(t, linkedEditor.definition(t, mainTestPath, "lib_title"), linked.cacheDir+"/r-src/")
+		assertUnresolved(t, editor, mainPath, "fun branch() = R.string.only_in_linked", true)
+		assertUnresolved(t, linkedEditor, mainPath, "fun branch() = R.string.only_in_linked", false)
 		assertContains(t, editor.diagnostics(t, mainPath), "OPT_IN_USAGE_ERROR")
 		if got := linkedEditor.diagnostics(t, mainPath); strings.Contains(got, "OPT_IN_USAGE_ERROR") {
 			t.Errorf("the linked worktree has the opt-in error of the main worktree: %s", got)
@@ -237,7 +270,8 @@ func TestRealServer(t *testing.T) {
 			t.Errorf("server = %s after the change, want %s", got, record)
 		}
 		assertContains(t, linkedEditor.definition(t, mainPath, "flavorName"), linked.root+"/app/src/demo/")
-		assertContains(t, linkedEditor.definition(t, mainPath, "R.string"), "/demoDebug/")
+		assertUnresolved(t, linkedEditor, mainPath, "fun variant() = R.string.only_in_demo", false)
+		assertUnresolved(t, editor, mainPath, "fun variant() = R.string.only_in_demo", true)
 		assertContains(t, editor.definition(t, mainPath, "flavorName"), project.root+"/app/src/prod/")
 		linkedEditor.skipMessages(t)
 		linked.touch(t, "app/build.gradle.kts")
@@ -250,6 +284,21 @@ func TestRealServer(t *testing.T) {
 		if output, err := linked.setVariant("demoDebug"); err != nil {
 			t.Fatalf("variant set with the same variant: %v\n%s", err, output)
 		}
+	})
+	t.Run("resolves the R class of a new library", func(t *testing.T) {
+		const code = "fun badge() = com.google.android.material.R.attr.badgeStyle"
+		assertUnresolved(t, editor, mainTestPath, code, true)
+		build := project.read(t, "app/build.gradle.kts")
+		editor.skipMessages(t)
+
+		project.write(t, "app/build.gradle.kts", build+"\ndependencies {\n    implementation(\"com.google.android.material:material:1.12.0\")\n}\n")
+
+		if finished := editor.waitForImport(t); importFailed(finished) {
+			t.Fatalf("the import failed: %s", finished.body)
+		}
+		editor.waitForResolution(t, mainTestPath, code)
+		project.write(t, "app/build.gradle.kts", build)
+		editor.waitForImport(t)
 	})
 	// The shared server has the main index open.
 	t.Run("clones the main index for a worktree with its own server", func(t *testing.T) {
@@ -338,6 +387,11 @@ func newProject(t *testing.T) project {
 		project.write(t, path, content)
 	}
 	project.write(t, "lib/build.gradle.kts", project.read(t, "lib/build.gradle.kts")+libOptIn)
+	// With KSP, the import compiles the modules.
+	for _, path := range []string{"app/build.gradle.kts", "lib/build.gradle.kts"} {
+		build := strings.Replace(project.read(t, path), "plugins {", "plugins {\n    id(\"com.google.devtools.ksp\") version \"2.3.4\"", 1)
+		project.write(t, path, build+"\ndependencies {\n    \"ksp\"(\"com.squareup.moshi:moshi-kotlin-codegen:1.15.2\")\n}\n")
+	}
 	// The import after a failed import waits for a change of the git working tree.
 	project.write(t, ".gitignore", ".gradle/\nbuild/\n.kotlin/\n")
 	// The watch process stops the server of an interrupted test.
@@ -498,10 +552,11 @@ func (project project) restart(t *testing.T) (output string) {
 
 // client is an LSP client that talks to the binary, as an editor does.
 type client struct {
-	project  project
-	stdin    io.WriteCloser
-	messages chan message
-	lastID   int
+	project     project
+	stdin       io.WriteCloser
+	messages    chan message
+	lastID      int
+	lastVersion int
 	// waitForExit returns the exit code of the binary.
 	waitForExit func() int
 }
@@ -524,7 +579,7 @@ func (project project) connect(t *testing.T) *client {
 	stdout, err := command.StdoutPipe()
 	check(t, err)
 	check(t, command.Start())
-	client := &client{project: project, stdin: stdin, messages: make(chan message, 1000)}
+	client := &client{project: project, stdin: stdin, messages: make(chan message, 1000), lastVersion: 1}
 	client.waitForExit = sync.OnceValue(func() int {
 		for range client.messages {
 		}
@@ -713,6 +768,60 @@ func (client *client) diagnostics(t *testing.T, path string) string {
 	return string(client.request(t, "textDocument/diagnostic", map[string]any{
 		"textDocument": map[string]any{"uri": client.uri(path)},
 	}))
+}
+
+// unresolved adds a line of code to the open file for one request and tells if the line has an
+// unresolved name.
+func (client *client) unresolved(t *testing.T, path, code string) bool {
+	t.Helper()
+	content := client.project.read(t, path)
+	client.change(t, path, content+code+"\n")
+	var report struct {
+		Items []struct {
+			Code  any `json:"code"`
+			Range struct {
+				Start struct{ Line int } `json:"start"`
+			} `json:"range"`
+		} `json:"items"`
+	}
+	diagnostics := client.diagnostics(t, path)
+	check(t, json.Unmarshal([]byte(diagnostics), &report))
+	client.change(t, path, content)
+	for _, item := range report.Items {
+		if item.Range.Start.Line == strings.Count(content, "\n") && strings.HasPrefix(fmt.Sprint(item.Code), "UNRESOLVED") {
+			return true
+		}
+	}
+	return false
+}
+
+func assertUnresolved(t *testing.T, client *client, path, code string, want bool) {
+	t.Helper()
+	if got := client.unresolved(t, path, code); got != want {
+		t.Errorf("%q in %s is unresolved: %v, want %v", code, client.project.root, got, want)
+	}
+}
+
+// waitForResolution returns the time until the names of the code resolve.
+func (client *client) waitForResolution(t *testing.T, path, code string) time.Duration {
+	t.Helper()
+	for start := time.Now(); ; time.Sleep(50 * time.Millisecond) {
+		if !client.unresolved(t, path, code) {
+			return time.Since(start)
+		}
+		if time.Since(start) > 30*time.Second {
+			t.Fatalf("%q in %s is still unresolved", code, client.project.root)
+		}
+	}
+}
+
+func (client *client) change(t *testing.T, path, content string) {
+	t.Helper()
+	client.lastVersion++
+	client.send(t, map[string]any{"method": "textDocument/didChange", "params": map[string]any{
+		"textDocument":   map[string]any{"uri": client.uri(path), "version": client.lastVersion},
+		"contentChanges": []any{map[string]any{"text": content}},
+	}})
 }
 
 func serverHasClass(t *testing.T, name string) bool {

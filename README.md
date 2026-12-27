@@ -22,7 +22,8 @@ The repo only works around kotlin-lsp. It does not fix or patch it.
 
 - The `kotlin-lsp` server from Homebrew: `/opt/homebrew/bin/kotlin-lsp`. The environment variable
   `KOTLIN_LSP_SERVER` sets another path.
-- Gradle 9 or later in the projects. With an older Gradle, the projects get no library sources.
+- Gradle 9 or later in the projects. With an older Gradle, the projects get no library sources and no
+  `R` updates.
 - A Gradle wrapper (`gradlew`) in each project root.
 - Neovim 0.11 or later, with `zip`, `unzip`, and `rg` on PATH.
 - Go, to build the binary.
@@ -132,16 +133,15 @@ give a worktree its own server, set
 | `:AndroidVariant <name>` | Sets the variant. Completion lists the variants. |
 | `:AndroidVariant` | Shows a picker (`vim.ui.select`) with the variants. |
 | `kotlin-lsp variant list` | Prints the variants of the project in the current directory. |
-| `kotlin-lsp variant set <name>` | Saves the variant and runs Gradle for the library sources and the `R` jars. If the server that the last client of the root used still runs, it also starts an import with the variant and waits for its end. The same variant again starts no import. |
+| `kotlin-lsp variant set <name>` | Saves the variant and runs Gradle for the library sources and the `R` classes. If the server that the last client of the root used still runs, it also starts an import with the variant and waits for its end. The same variant again starts no import. |
 
 `:AndroidVariant` works in the root of the current buffer and shows a message at the end of the
 change. `variant list` fails until the first Gradle run of the root ends. The server keeps running
 during `set`. All clients of the root stay connected and get the new variant. Other worktrees keep
 their variant.
 
-The variant also applies if the run for the library sources or the import fails. The command then
-shows the error, and kotlin-lsp imports again after the fix. A failed build of the `R` jars is no
-error: only the Gradle output of `kotlin-lsp variant set` shows it.
+The variant also applies if the Gradle run or the import fails. The command then shows the error, and
+kotlin-lsp imports again after the fix.
 
 ### Warm-up
 
@@ -240,14 +240,8 @@ task of the selected variant. The server then knows the opt-ins of `optIn` and o
   takes about 1 s: it reads the package lists of the jars and the package of each source file. A
   next lookup takes less than 0.1 s. The references do one lookup for each match of the name, for
   example 1.8 s for the 31 matches of `namespace`.
-- After a `clean` or a new resource, the `R` class of an app changes only after a Gradle build of
-  the app and `kotlin-lsp restart`. An import that changes the jar has no effect, because the
-  server reads a jar at a path only once.
-- The `R` class of a library changes only after `kotlin-lsp variant set` with the variant of the root
-  and `kotlin-lsp restart`. The first command builds the `R` jars, but the running server does not
-  read a changed jar again.
-- A new worktree gets the `R` jars and the variant of the main worktree. A branch with new
-  resources has an old `R` class until these two commands.
+- A new resource needs `kotlin-lsp restart`. If a Gradle plugin generates it, it also needs a build.
+- With `android.nonTransitiveRClass=false`, the `R` names from dependencies are errors in the editor.
 - Without a `java-home` key, two clients of one worktree can have a different `JAVA_HOME`, for example
   Neovim and Claude Code. Each connection with another `JAVA_HOME` than the last one then starts a
   full import. Set `java-home` to prevent this.

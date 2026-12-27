@@ -28,12 +28,14 @@ abstract class FixtureBuildTest {
         outputDir: File,
         arguments: List<String> = emptyList(),
         environment: Map<String, String> = emptyMap(),
+        gradleVersion: String = this.gradleVersion,
     ): BuildResult {
         // AGP fails when ANDROID_SDK_ROOT and ANDROID_HOME name different SDKs.
         val baseEnvironment = System.getenv() - setOf("LSP_ANDROID_VARIANT", "KOTLIN_LSP_GRADLE_SOURCES", "ANDROID_SDK_ROOT")
         return GradleRunner.create()
             .withProjectDir(projectDir)
             .withTestKitDir(testKitDir)
+            .withGradleVersion(gradleVersion)
             .withEnvironment(
                 baseEnvironment + mapOf(
                     "ANDROID_HOME" to androidHome,
