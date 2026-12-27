@@ -16,6 +16,7 @@ import (
 	"time"
 
 	initscript "github.com/AlexKrupa/kotlin-lsp-android/gradle"
+	"github.com/AlexKrupa/kotlin-lsp-android/internal/atomicfile"
 	"github.com/AlexKrupa/kotlin-lsp-android/internal/environment"
 	"github.com/AlexKrupa/kotlin-lsp-android/internal/properties"
 )
@@ -175,7 +176,8 @@ func checkWatcher(serverDir string) error {
 		return errors.Join(failure, stop(serverDir))
 	}
 	// The next check reads the end again, because a write can split the text over two checks.
-	return writeOffset(checkedPath, max(0, end-int64(len(watcherFailure)-1)))
+	checked := max(0, end-int64(len(watcherFailure)-1))
+	return atomicfile.Write(checkedPath, []byte(strconv.FormatInt(checked, 10)))
 }
 
 func readOffset(path string) int64 {
@@ -188,24 +190,6 @@ func readOffset(path string) int64 {
 		return 0
 	}
 	return offset
-}
-
-// writeOffset uses a temp file with a unique name, because two clients can check at the same time.
-func writeOffset(path string, offset int64) error {
-	temp, err := os.CreateTemp(filepath.Dir(path), filepath.Base(path)+"-*.tmp")
-	if err != nil {
-		return fmt.Errorf("create temp file for %s: %w", path, err)
-	}
-	_, writeErr := temp.WriteString(strconv.FormatInt(offset, 10))
-	if err := errors.Join(writeErr, temp.Close()); err != nil {
-		os.Remove(temp.Name())
-		return fmt.Errorf("write checked offset %s: %w", temp.Name(), err)
-	}
-	if err := os.Rename(temp.Name(), path); err != nil {
-		os.Remove(temp.Name())
-		return fmt.Errorf("rename %s to %s: %w", temp.Name(), path, err)
-	}
-	return nil
 }
 
 // end is the log size that logContains read up to.

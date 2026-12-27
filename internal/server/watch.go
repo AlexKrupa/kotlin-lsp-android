@@ -10,15 +10,11 @@ import (
 	"time"
 
 	initscript "github.com/AlexKrupa/kotlin-lsp-android/gradle"
+	"github.com/AlexKrupa/kotlin-lsp-android/internal/root"
 )
 
-// These are variables so that tests can make them shorter.
-var (
-	watchInterval = time.Minute
-	// kotlin-lsp deletes its init scripts after each import. The next import can start 0.5 s after a
-	// build script change.
-	restoreInterval = 200 * time.Millisecond
-)
+// This is a variable so that tests can make it shorter.
+var watchInterval = time.Minute
 
 // workspacesDir is the folder where kotlin-lsp keeps its indexes, or "" for no removal of unused
 // indexes. Tests replace it.
@@ -57,9 +53,9 @@ func startWatch(serverDir string) error {
 }
 
 // Watch stops the server of serverDir after its idle-stop time with no client, or with no client and
-// no root, and writes the init script again when it is missing. At its start and its end, it removes
-// the caches of roots that no longer exist and the unused server folders. At its start, it also
-// removes the unused kotlin-lsp indexes. If another Watch runs for serverDir, it returns at once.
+// no root, and writes the init script again after kotlin-lsp deletes it. At its start and its end, it
+// removes the caches of roots that no longer exist and the unused server folders. At its start, it
+// also removes the unused kotlin-lsp indexes. If another Watch runs for serverDir, it returns at once.
 func Watch(serverDir string) error {
 	watchLock, err := lockWatch(serverDir, syscall.LOCK_EX|syscall.LOCK_NB)
 	if errors.Is(err, syscall.EWOULDBLOCK) {
@@ -77,31 +73,43 @@ func Watch(serverDir string) error {
 		return err
 	}
 	cacheRoot := filepath.Dir(filepath.Dir(serverDir))
+	workspaces := ""
+	// The folders of another cache root do not refer to the indexes of the servers of this one.
+	if cacheRoot == root.CacheRoot() {
+		workspaces = workspacesDir()
+	}
+	events, err := newFolderEvents()
+	if err != nil {
+		return err
+	}
+	defer events.close()
+	// kotlin-lsp deletes the init script after each import. An import of another worktree can start
+	// at the same time, and it fails with no script.
+	err = events.watch(serverDir, func() {
+		if err := initscript.Restore(serverDir); err != nil {
+			fmt.Fprintf(os.Stderr, "kotlin-lsp-android: restore init script: %v\n", err)
+		}
+	})
+	if err != nil {
+		return err
+	}
 	// In a goroutine, so that the restore of the init script does not wait for large removals.
-	go removeStale(cacheRoot, workspacesDir())
+	go removeStale(cacheRoot, workspaces)
 
 	lastClientTime := time.Now()
-	idleCheck := time.NewTicker(watchInterval)
-	defer idleCheck.Stop()
-	restore := time.NewTicker(restoreInterval)
-	defer restore.Stop()
 	for {
-		select {
-		case <-restore.C:
-			if err := initscript.Restore(serverDir); err != nil {
-				fmt.Fprintf(os.Stderr, "kotlin-lsp-android: restore init script: %v\n", err)
-			}
-		case <-idleCheck.C:
-			stopped, err := stopIfIdle(serverDir, idleStop, &lastClientTime)
-			if err != nil {
-				return err
-			}
-			if stopped {
-				// Before the removal, so that the watch process of a new server can take the lock.
-				watchLock.Close()
-				removeStale(cacheRoot, "")
-				return nil
-			}
+		if err := events.wait(time.Now().Add(watchInterval)); err != nil {
+			return err
+		}
+		stopped, err := stopIfIdle(serverDir, idleStop, &lastClientTime)
+		if err != nil {
+			return err
+		}
+		if stopped {
+			// Before the removal, so that the watch process of a new server can take the lock.
+			watchLock.Close()
+			removeStale(cacheRoot, "")
+			return nil
 		}
 	}
 }

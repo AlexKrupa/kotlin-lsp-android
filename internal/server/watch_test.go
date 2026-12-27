@@ -6,15 +6,14 @@ import (
 	"testing"
 	"time"
 
-	initscript "github.com/AlexKrupa/kotlin-lsp-android/gradle"
 	"github.com/AlexKrupa/kotlin-lsp-android/internal/root"
 )
 
 func shortWatch(t *testing.T) {
 	t.Helper()
-	defaultInterval, defaultRestore := watchInterval, restoreInterval
-	watchInterval, restoreInterval = 20*time.Millisecond, 10*time.Millisecond
-	t.Cleanup(func() { watchInterval, restoreInterval = defaultInterval, defaultRestore })
+	defaultInterval := watchInterval
+	watchInterval = 20 * time.Millisecond
+	t.Cleanup(func() { watchInterval = defaultInterval })
 }
 
 const testIdleStop = 200 * time.Millisecond
@@ -149,27 +148,46 @@ func TestWatchExitsWhenAnotherWatcherRuns(t *testing.T) {
 	waitDone(t, first, 5*time.Second)
 }
 
-func TestWatchRestoresDeletedInitScript(t *testing.T) {
+func TestWatchRestoresInitScriptAtEachDelete(t *testing.T) {
 	shortWatch(t)
 	rootPath := newRoot(t)
-	client := connectClient(t, rootPath)
-	scriptPath, err := initscript.Write(root.ServerDir(rootPath))
-	if err != nil {
-		t.Fatal(err)
-	}
-	done := watch(t, rootPath, time.Hour)
-
+	connectClient(t, rootPath).Close()
+	serverDir := root.ServerDir(rootPath)
+	scriptPath := filepath.Join(serverDir, "lsp-library-sources.gradle")
+	want := readFile(t, scriptPath)
+	// The start of Watch also restores a script that is already gone.
 	if err := os.Remove(scriptPath); err != nil {
 		t.Fatal(err)
 	}
-	time.Sleep(5 * restoreInterval)
+	done := watch(t, rootPath, time.Hour)
+	const deleteCount = 100
+	var slowest time.Duration
 
-	if _, err := os.Stat(scriptPath); err != nil {
-		t.Fatalf("init script after the deletion: %v", err)
+	for deleteIndex := range deleteCount {
+		deletedTime := time.Now()
+		for !exists(scriptPath) {
+			if time.Since(deletedTime) > 5*time.Second {
+				t.Fatalf("no init script 5 s after the delete %d", deleteIndex)
+			}
+			time.Sleep(100 * time.Microsecond)
+		}
+		if deleteIndex > 0 {
+			slowest = max(slowest, time.Since(deletedTime))
+		}
+		if got := readFile(t, scriptPath); got != want {
+			t.Fatalf("the script has %d bytes after the delete %d, want %d", len(got), deleteIndex, len(want))
+		}
+		if err := os.Remove(scriptPath); err != nil {
+			t.Fatal(err)
+		}
 	}
-	client.Close()
-	if err := stop(root.ServerDir(rootPath)); err != nil {
-		t.Fatalf("stop returned error: %v", err)
+
+	t.Logf("slowest restore: %s", slowest)
+	if slowest > 100*time.Millisecond {
+		t.Errorf("slowest restore = %s, want less than 100 ms", slowest)
+	}
+	if err := stop(serverDir); err != nil {
+		t.Fatal(err)
 	}
 	waitDone(t, done, 5*time.Second)
 }

@@ -8,6 +8,8 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+
+	"github.com/AlexKrupa/kotlin-lsp-android/internal/atomicfile"
 )
 
 const (
@@ -26,7 +28,7 @@ func Write(cacheDir string) (string, error) {
 	return writeEmbedded(cacheDir, fileName, script, "init script")
 }
 
-// Restore writes the init script only when it is missing, so that a frequent call costs one stat.
+// Restore writes the init script only when it is missing.
 func Restore(cacheDir string) error {
 	if _, err := os.Stat(filepath.Join(cacheDir, fileName)); errors.Is(err, fs.ErrNotExist) {
 		_, err := Write(cacheDir)
@@ -49,8 +51,9 @@ func writeEmbedded(cacheDir, name string, content []byte, description string) (s
 	if err := os.MkdirAll(cacheDir, 0o755); err != nil {
 		return "", fmt.Errorf("create cache folder %s: %w", cacheDir, err)
 	}
-	if err := os.WriteFile(path, content, 0o644); err != nil {
-		return "", fmt.Errorf("write %s %s: %w", description, path, err)
+	// Gradle can read the file at the same time.
+	if err := atomicfile.Write(path, content); err != nil {
+		return "", fmt.Errorf("write %s: %w", description, err)
 	}
 	return path, nil
 }

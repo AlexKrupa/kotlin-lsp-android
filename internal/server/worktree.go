@@ -10,6 +10,7 @@ import (
 	"strings"
 	"syscall"
 
+	"github.com/AlexKrupa/kotlin-lsp-android/internal/atomicfile"
 	"github.com/AlexKrupa/kotlin-lsp-android/internal/lockfile"
 	"github.com/AlexKrupa/kotlin-lsp-android/internal/lsp"
 	"github.com/AlexKrupa/kotlin-lsp-android/internal/properties"
@@ -203,10 +204,7 @@ func writeRecord(cacheDir, name, content string) error {
 	if existing, err := os.ReadFile(path); err == nil && string(existing) == content {
 		return nil
 	}
-	if err := os.WriteFile(path, []byte(content), 0o644); err != nil {
-		return fmt.Errorf("write %s: %w", path, err)
-	}
-	return nil
+	return atomicfile.Write(path, []byte(content))
 }
 
 // lockFolder waits for the lock of a worktree folder or of a server folder.

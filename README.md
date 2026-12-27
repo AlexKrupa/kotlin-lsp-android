@@ -246,7 +246,7 @@ task of the selected variant. The server then knows the opt-ins of `optIn` and o
 | `internal/proxy/`, `internal/lsp/` | Message copy between a client and the server |
 | `internal/server/` | Start, shared use, and idle stop of the server of a root |
 | `internal/root/` | Gradle root of a folder |
-| `internal/lockfile/` | File locks between processes |
+| `internal/lockfile/`, `internal/atomicfile/` | File locks and complete file writes between processes |
 | `internal/environment/` | Environment variables of the server and of Gradle |
 | `internal/sources/` | Gradle run before the first start of a root |
 | `internal/reimport/` | Import after a failed import |
