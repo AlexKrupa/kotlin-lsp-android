@@ -278,6 +278,7 @@ task of the selected variant. The server then knows the opt-ins of `optIn` and o
 | `internal/sources/` | Gradle run before the first start of a root |
 | `internal/reimport/` | Import after a failed import |
 | `internal/variant/`, `internal/warmup/`, `internal/scriptmodel/`, `internal/download/`, `internal/properties/` | One subcommand or one file each |
+| `internal/rclass/` | `R.java` files from Android resources |
 | `internal/realserver/` | Test with the real kotlin-lsp server |
 | `gradle/` | Init script and Tooling API client, embedded in the binary |
 | `lua/kotlin_lsp_android/` | Neovim plugin |
@@ -293,7 +294,7 @@ task of the selected variant. The server then knows the opt-ins of `optIn` and o
 | `make lint` | [golangci-lint](https://golangci-lint.run) with `.golangci.yml` |
 | `make test` | Go tests with the race detector |
 | `make test-lua` | Neovim plugin tests, with no user configuration |
-| `make test-gradle` | Init script tests. `ANDROID_HOME` must be set |
+| `make test-gradle` | Init script tests, and the comparison of `R.java` with AGP. `ANDROID_HOME` must be set |
 | `make test-server` | The binary with the installed `kotlin-lsp` server, in about 100 s. `ANDROID_HOME` must be set |
 
 The repo relies on parts of kotlin-lsp that are not a stable API, for example log texts and

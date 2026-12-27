@@ -1,0 +1,64 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!DOCTYPE resources [
+    <!ENTITY brand "Example">
+]>
+<resources xmlns:tools="http://schemas.android.com/tools" xmlns:xliff="urn:oasis:names:tc:xliff:document:1.2">
+    <!-- <string name="commented_out">x</string> -->
+    <string name="title">&brand; <xliff:g id="count" example="1">%1$d</xliff:g></string>
+    <string name="with.dot" tools:ignore="UnusedResources">Dot</string>
+    <string name="in_night_too">Day</string>
+    <item type="string" name="item_string">Item</item>
+    <string-array name="string_array"><item>a</item></string-array>
+    <integer-array name="integer_array"><item>1</item></integer-array>
+    <array name="typed_array"><item>@color/red</item></array>
+    <plurals name="plural"><item quantity="other">%d</item></plurals>
+    <bool name="bool">true</bool>
+    <integer name="integer">1</integer>
+    <dimen name="dimen">1dp</dimen>
+    <item type="dimen" name="item_dimen" format="float">1.5</item>
+    <fraction name="fraction">50%</fraction>
+    <color name="red">#f00</color>
+    <drawable name="color_drawable">#f00</drawable>
+    <item type="layout" name="layout_alias">@layout/main</item>
+    <item type="id" name="item_id" />
+    <id name="id_tag" />
+    <public type="string" name="title" />
+    <eat-comment />
+    <style name="Theme.Example.Main" parent="android:Theme.Material">
+        <item name="android:windowNoTitle">true</item>
+        <item name="android:id">@+id/id_in_style</item>
+        <item name="customAttr">1</item>
+    </style>
+    <style name="Theme.Example.Main.Child" />
+    <attr name="top_level_attr" format="reference" />
+    <attr name="top_level_enum">
+        <enum name="enum_one" value="1" />
+        <enum name="enum_two" value="2" />
+    </attr>
+    <attr name="top_level_flag">
+        <flag name="flag_one" value="1" />
+        <flag name="flag_two" value="2" />
+    </attr>
+    <declare-styleable name="ExampleView">
+        <attr name="customAttr" format="integer" />
+        <attr name="top_level_attr" />
+        <attr name="android:text" />
+        <attr name="nested_enum">
+            <enum name="nested_enum_one" value="1" />
+        </attr>
+        <attr name="nested_flag">
+            <flag name="nested_flag_one" value="1" />
+        </attr>
+    </declare-styleable>
+    <declare-styleable name="Dotted.View">
+        <attr name="customAttr" />
+    </declare-styleable>
+    <declare-styleable name="EmptyView" />
+    <declare-styleable name="VersionedView">
+        <attr name="customAttr" />
+    </declare-styleable>
+    <declare-styleable name="OverriddenView">
+        <attr name="only_in_main" format="integer" />
+        <attr name="customAttr" />
+    </declare-styleable>
+</resources>

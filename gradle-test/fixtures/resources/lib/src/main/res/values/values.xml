@@ -1,0 +1,10 @@
+<resources>
+    <string name="lib_title">Lib</string>
+    <attr name="lib_flag">
+        <flag name="lib_flag_one" value="1" />
+    </attr>
+    <declare-styleable name="LibView">
+        <attr name="lib_attr" format="integer" />
+        <attr name="android:color" />
+    </declare-styleable>
+</resources>

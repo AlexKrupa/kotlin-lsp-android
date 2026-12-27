@@ -1,0 +1,11 @@
+<resources>
+    <string name="title">Debug</string>
+    <string name="only_debug">Debug</string>
+    <attr name="top_level_enum">
+        <enum name="enum_one" value="1" />
+        <enum name="enum_debug" value="3" />
+    </attr>
+    <declare-styleable name="OverriddenView">
+        <attr name="only_in_debug" format="integer" />
+    </declare-styleable>
+</resources>

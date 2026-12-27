@@ -1,0 +1,6 @@
+<resources>
+    <string name="only_v26">26</string>
+    <declare-styleable name="VersionedView">
+        <attr name="only_v26_attr" format="integer" />
+    </declare-styleable>
+</resources>

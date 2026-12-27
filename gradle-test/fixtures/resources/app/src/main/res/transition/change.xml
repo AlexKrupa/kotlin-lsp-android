@@ -1,0 +1,7 @@
+<transitionSet xmlns:android="http://schemas.android.com/apk/res/android">
+    <fade>
+        <targets>
+            <target android:targetId="@+id/transition_target" />
+        </targets>
+    </fade>
+</transitionSet>

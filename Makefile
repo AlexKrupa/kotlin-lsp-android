@@ -14,6 +14,7 @@ test-lua:
 # Needs ANDROID_HOME.
 test-gradle:
 	cd gradle-test && ./gradlew test
+	KOTLIN_LSP_TEST_GRADLE=1 go test -count=1 -run AGP ./internal/rclass
 
 # Needs ANDROID_HOME, and an installed kotlin-lsp or KOTLIN_LSP_SERVER.
 test-server:
