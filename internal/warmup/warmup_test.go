@@ -57,9 +57,14 @@ type fakeClient struct {
 	net.Conn
 	check   func([]byte) error
 	results chan bool
+	events  chan string
 }
 
 func (client fakeClient) Initialized(response []byte) error { return client.check(response) }
+
+func (client fakeClient) ImportStarted() { client.events <- "started" }
+
+func (client fakeClient) ImportCancelled() { client.events <- "cancelled" }
 
 func (client fakeClient) Imported(failed bool) { client.results <- failed }
 
@@ -77,7 +82,7 @@ func (client fakeClient) ImportEnded(time.Time) (ended bool, err error) {
 }
 
 func newClient(conn net.Conn) fakeClient {
-	return fakeClient{Conn: conn, check: func([]byte) error { return nil }, results: make(chan bool, 1)}
+	return fakeClient{Conn: conn, check: func([]byte) error { return nil }, results: make(chan bool, 1), events: make(chan string, 2)}
 }
 
 func run(conn net.Conn, root string) chan error {
@@ -237,6 +242,24 @@ func TestImportGetsResultFromItsOwnConnection(t *testing.T) {
 
 	if err := waitFor(t, done); err == nil {
 		t.Fatal("Import returned no error after a failed import")
+	}
+}
+
+func TestImportReportsStartAndCancellation(t *testing.T) {
+	server, client, _ := openForImport(t)
+
+	server.send(`{"jsonrpc":"2.0","method":"intellij/importLog","params":{"tool":"Gradle","started":true}}`)
+	server.send(`{"jsonrpc":"2.0","method":"intellij/workspaceImportState","params":{"phase":"CANCELLED","folders":[]}}`)
+
+	for _, want := range []string{"started", "cancelled"} {
+		select {
+		case got := <-client.events:
+			if got != want {
+				t.Fatalf("event = %s, want %s", got, want)
+			}
+		case <-time.After(5 * time.Second):
+			t.Fatalf("no event %q after 5 s", want)
+		}
 	}
 }
 

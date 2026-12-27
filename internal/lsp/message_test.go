@@ -51,6 +51,9 @@ func TestImportEndGivesResultOfGradleImport(t *testing.T) {
 	} {
 		body := `{"jsonrpc":"2.0","method":"intellij/workspaceImportState","params":{"phase":"` + test.phase + `","folders":[` + test.folders + `]}}`
 
+		if got, want := ImportCancelled([]byte(body)), test.phase == "CANCELLED"; got != want {
+			t.Errorf("%s: ImportCancelled(%s) = %v, want %v", test.name, body, got, want)
+		}
 		if failed, found := ImportEnd([]byte(body)); failed != test.failed || found != test.found {
 			t.Errorf("%s: ImportEnd(%s) = %v, %v, want %v, %v", test.name, body, failed, found, test.failed, test.found)
 		}

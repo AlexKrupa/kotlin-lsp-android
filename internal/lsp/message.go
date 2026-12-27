@@ -24,35 +24,49 @@ func WriteErrorMessage(w io.Writer, text string) error {
 	return WriteMessage(w, body)
 }
 
-// kotlin-lsp sends this notification only to the client of the workspace that is connected for the
+// kotlin-lsp sends these notifications only to the client of the workspace that is connected for the
 // longest time, also if the initialize request of another client started the import.
-const importStateMethod = "intellij/workspaceImportState"
+const (
+	importStateMethod = "intellij/workspaceImportState"
+	importLogMethod   = "intellij/importLog"
+)
 
-// ImportEnd reports whether body is the message of kotlin-lsp about the end of a Gradle import, and
-// whether the import failed.
-func ImportEnd(body []byte) (failed, found bool) {
-	// Most messages are responses, some of them large. The search skips their decode.
-	if !bytes.Contains(body, []byte(importStateMethod)) {
-		return false, false
+// ImportStarted reports whether body is the message of kotlin-lsp about the start of a Gradle import.
+// ImportEnd also finds the end of an import of only the json project, which repeats the last result of
+// Gradle.
+func ImportStarted(body []byte) bool {
+	if !bytes.Contains(body, []byte(importLogMethod)) {
+		return false
 	}
 	var message struct {
 		Method string `json:"method"`
 		Params struct {
-			Phase   string `json:"phase"`
-			Folders []struct {
-				Tool   string `json:"tool"`
-				Status string `json:"status"`
-			} `json:"folders"`
+			Tool    string `json:"tool"`
+			Started bool   `json:"started"`
 		} `json:"params"`
 	}
 	if err := json.Unmarshal(body, &message); err != nil {
-		return false, false
+		return false
 	}
-	if message.Method != importStateMethod {
+	return message.Method == importLogMethod && message.Params.Started && message.Params.Tool == "Gradle"
+}
+
+// ImportCancelled reports whether body is the message of kotlin-lsp about a cancelled import, which has
+// no message about its end.
+func ImportCancelled(body []byte) bool {
+	state, found := readImportState(body)
+	return found && state.Phase == "CANCELLED"
+}
+
+// ImportEnd reports whether body is the message of kotlin-lsp about the end of a Gradle import, and
+// whether the import failed.
+func ImportEnd(body []byte) (failed, found bool) {
+	state, found := readImportState(body)
+	if !found {
 		return false, false
 	}
 	// The server also sends IN_PROGRESS, and CANCELLED before the start of a newer import.
-	switch message.Params.Phase {
+	switch state.Phase {
 	case "FAILED":
 		// An error of the whole import. The folders have no result.
 		return true, true
@@ -60,11 +74,35 @@ func ImportEnd(body []byte) (failed, found bool) {
 	default:
 		return false, false
 	}
-	for _, folder := range message.Params.Folders {
+	found = false
+	for _, folder := range state.Folders {
 		if folder.Tool == "gradle" {
 			found = true
 			failed = failed || folder.Status == "FAILED"
 		}
 	}
 	return failed, found
+}
+
+type importState struct {
+	Phase   string `json:"phase"`
+	Folders []struct {
+		Tool   string `json:"tool"`
+		Status string `json:"status"`
+	} `json:"folders"`
+}
+
+func readImportState(body []byte) (state importState, found bool) {
+	// Most messages are responses, some of them large. The search skips their decode.
+	if !bytes.Contains(body, []byte(importStateMethod)) {
+		return importState{}, false
+	}
+	var message struct {
+		Method string      `json:"method"`
+		Params importState `json:"params"`
+	}
+	if err := json.Unmarshal(body, &message); err != nil || message.Method != importStateMethod {
+		return importState{}, false
+	}
+	return message.Params, true
 }

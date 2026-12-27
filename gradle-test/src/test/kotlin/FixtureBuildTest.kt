@@ -9,7 +9,7 @@ abstract class FixtureBuildTest {
     @TempDir
     lateinit var tempDir: File
 
-    private val initScript = File(System.getProperty("initScript"))
+    protected val initScript = File(System.getProperty("initScript"))
     private val fixtures = File(System.getProperty("fixtures"))
     protected val testKitDir = File(System.getProperty("testKitDir"))
     /** The version of the wrapper, which TestKit runs. It is a `-bin` distribution with no sources. */
@@ -29,6 +29,8 @@ abstract class FixtureBuildTest {
         arguments: List<String> = emptyList(),
         environment: Map<String, String> = emptyMap(),
         gradleVersion: String = this.gradleVersion,
+        script: File = initScript,
+        tasks: List<String> = listOf("lspLibrarySources"),
     ): BuildResult {
         // AGP fails when ANDROID_SDK_ROOT and ANDROID_HOME name different SDKs.
         val baseEnvironment = System.getenv() - setOf("LSP_ANDROID_VARIANT", "KOTLIN_LSP_GRADLE_SOURCES", "ANDROID_SDK_ROOT")
@@ -42,7 +44,7 @@ abstract class FixtureBuildTest {
                     "KOTLIN_LSP_ANDROID_OUTPUT" to outputDir.absolutePath,
                 ) + environment
             )
-            .withArguments(listOf("-I", initScript.absolutePath, "lspLibrarySources") + arguments)
+            .withArguments(listOf("-I", script.absolutePath) + tasks + arguments)
             .build()
     }
 }

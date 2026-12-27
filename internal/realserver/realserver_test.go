@@ -15,6 +15,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -188,6 +189,20 @@ func TestRealServer(t *testing.T) {
 			t.Error("server.log has the Gradle output of the import")
 		}
 	})
+	t.Run("uses the internal APIs with no problem", func(t *testing.T) {
+		problems, err := os.ReadFile(filepath.Join(project.cacheDir, "problems.json"))
+		check(t, err)
+		var file struct{ Problems []any }
+		check(t, json.Unmarshal(problems, &file))
+		if file.Problems == nil || len(file.Problems) > 0 {
+			t.Errorf("problems.json = %s, want an empty list", problems)
+		}
+		result, err := os.ReadFile(filepath.Join(project.cacheDir, "import"))
+		check(t, err)
+		if string(result) != "succeeded" {
+			t.Errorf("result of the import = %s, want succeeded", result)
+		}
+	})
 	t.Run("has the exception of a file watcher failure", func(t *testing.T) {
 		if !serverHasClass(t, "FileWatcherException") {
 			t.Error("no jar of the server has the class FileWatcherException")
@@ -339,6 +354,25 @@ func TestRealServer(t *testing.T) {
 			project.git(t, "checkout", "-q", "-")
 			waitUntil(t, line.isUnresolved)
 		})
+	})
+	t.Run("reports an import without the init script", func(t *testing.T) {
+		script := filepath.Join(project.serverDir(t), "lsp-library-sources.gradle")
+		check(t, os.WriteFile(script, nil, 0o644))
+		editor.skipMessages(t)
+
+		project.touch(t, "app/build.gradle.kts")
+
+		shown := editor.waitFor(t, "message about the init script", func(message message) bool {
+			return message.Method == "window/showMessage" && bytes.Contains(message.body, []byte("init script"))
+		})
+		if want := regexp.MustCompile(`in the import of kotlin-lsp \d+\.\d+`); !want.Match(shown.body) {
+			t.Errorf("message = %s, want the version of kotlin-lsp", shown.body)
+		}
+		editor.skipMessages(t)
+		project.touch(t, "app/build.gradle.kts")
+		if finished := editor.waitForImport(t); importFailed(finished) {
+			t.Fatalf("the next import failed: %s", finished.body)
+		}
 	})
 	t.Run("resolves the R class of a new module", func(t *testing.T) {
 		const featurePath = "feature/src/main/kotlin/com/example/feature/Feature.kt"
@@ -551,10 +585,15 @@ func (project project) serverRecord(t *testing.T) string {
 	return string(record)
 }
 
-func (project project) serverLog(t *testing.T) []byte {
+func (project project) serverDir(t *testing.T) string {
 	t.Helper()
 	key, _, _ := strings.Cut(project.serverRecord(t), " ")
-	log, err := os.ReadFile(filepath.Join(root.CacheRoot(), root.ServersName, key, "server.log"))
+	return filepath.Join(root.CacheRoot(), root.ServersName, key)
+}
+
+func (project project) serverLog(t *testing.T) []byte {
+	t.Helper()
+	log, err := os.ReadFile(filepath.Join(project.serverDir(t), "server.log"))
 	check(t, err)
 	return log
 }

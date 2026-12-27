@@ -36,11 +36,17 @@ const (
 	indexFileName = "index"
 	// The result of the last Gradle import of the server.
 	importFileName = "import"
+	// The init script sets its time at the end of each run.
+	lastImportFileName = "last-import"
+	// The lock of the clients. The first client sets its time.
+	clientsFileName = "clients"
 )
 
 const (
 	importSucceeded = "succeeded"
 	importFailed    = "failed"
+	// The import succeeded, but the init script did not.
+	importWithoutScript = "without-script"
 )
 
 // Java takes the heap only when it needs it. The 2 GB of Homebrew are for the code of one worktree.
@@ -160,10 +166,19 @@ type Client struct {
 	net.Conn
 	// StartsImport means that the settings are different from the settings of the last client of the
 	// worktree. kotlin-lsp then starts an import.
-	StartsImport    bool
-	cacheDir        string
-	serverDir       string
-	pid             int
+	StartsImport  bool
+	cacheDir      string
+	serverDir     string
+	pid           int
+	serverVersion string
+	// checksScript is false for a server of an older binary, because its init script can be older too.
+	checksScript bool
+	// gradleStarted means that the server reported the start of a Gradle import, but not its end.
+	gradleStarted bool
+	// The time of last-import before the next import.
+	lastScriptEnd time.Time
+	// The end of the last import whose problems the client read, or the start of the first client.
+	lastImportEnd   time.Time
 	serverClients   *os.File
 	worktreeClients *os.File
 	starts          *os.File
@@ -192,8 +207,36 @@ func (client *Client) join(settings map[string]string) error {
 	if client.serverClients, err = lockClients(client.serverDir, syscall.LOCK_SH); err != nil {
 		return err
 	}
+	executable, err := os.Executable()
+	if err != nil {
+		return fmt.Errorf("find own executable: %w", err)
+	}
+	client.checksScript = modifiedTime(executable).Before(modifiedTime(filepath.Join(client.serverDir, pidFileName)))
+	client.lastScriptEnd = client.scriptEnd()
+	if client.lastImportEnd, err = client.firstClientStart(); err != nil {
+		return err
+	}
 	client.worktreeClients, err = lockClients(client.cacheDir, syscall.LOCK_SH)
 	return err
+}
+
+// firstClientStart returns the time when the first of the connected clients of the worktree started.
+// kotlin-lsp then starts an import, so an older result says nothing about the current state.
+func (client *Client) firstClientStart() (time.Time, error) {
+	path := filepath.Join(client.cacheDir, clientsFileName)
+	clients, err := lockClients(client.cacheDir, syscall.LOCK_EX|syscall.LOCK_NB)
+	if errors.Is(err, syscall.EWOULDBLOCK) {
+		return modifiedTime(path), nil
+	}
+	if err != nil {
+		return time.Time{}, err
+	}
+	now := time.Now()
+	return now, errors.Join(os.Chtimes(path, now, now), clients.Close())
+}
+
+func (client *Client) scriptEnd() time.Time {
+	return modifiedTime(filepath.Join(client.cacheDir, lastImportFileName))
 }
 
 func (client *Client) recordServer(cacheDir, name string) error {
@@ -203,6 +246,7 @@ func (client *Client) recordServer(cacheDir, name string) error {
 // Initialized takes the initialize response of the server. If the server cannot watch files,
 // Initialized stops it and returns an error.
 func (client *Client) Initialized(response []byte) error {
+	client.serverVersion = lsp.ServerVersion(response)
 	if err := client.recordResponse(response); err != nil {
 		return err
 	}
@@ -240,13 +284,30 @@ func (client *Client) stopServer() error {
 	return err
 }
 
+// ImportStarted takes the start of a Gradle import, for Imported.
+func (client *Client) ImportStarted() {
+	client.gradleStarted = true
+}
+
+// ImportCancelled takes the end of an import with no result.
+func (client *Client) ImportCancelled() {
+	client.gradleStarted = false
+}
+
 // Imported saves the result of a Gradle import, because the server tells it to only one client of the
 // worktree.
 func (client *Client) Imported(failed bool) {
+	// A time from before the import, because a suspended client can read the start after the end.
+	scriptEnd := client.scriptEnd()
 	result := importSucceeded
-	if failed {
+	switch {
+	case failed:
 		result = importFailed
+	case client.checksScript && client.gradleStarted && scriptEnd.Equal(client.lastScriptEnd):
+		result = importWithoutScript
 	}
+	client.gradleStarted = false
+	client.lastScriptEnd = scriptEnd
 	if err := atomicfile.Write(filepath.Join(client.cacheDir, importFileName), []byte(result)); err != nil {
 		fmt.Fprintf(os.Stderr, "kotlin-lsp-android: save the result of the import: %v\n", err)
 	}
@@ -351,6 +412,15 @@ func worktreesOf(serverDir string) []string {
 	return result
 }
 
+// modifiedTime returns the zero time for a missing file.
+func modifiedTime(path string) time.Time {
+	info, err := os.Stat(path)
+	if err != nil {
+		return time.Time{}
+	}
+	return info.ModTime()
+}
+
 func writeRecord(cacheDir, name, content string) error {
 	return atomicfile.WriteChanged(filepath.Join(cacheDir, name), []byte(content))
 }
@@ -361,7 +431,7 @@ func lockFolder(dir string, how int) (*os.File, error) {
 
 // lockClients takes the lock that each client of a server or of a worktree holds shared.
 func lockClients(dir string, how int) (*os.File, error) {
-	return lockfile.Lock(filepath.Join(dir, "clients"), how)
+	return lockfile.Lock(filepath.Join(dir, clientsFileName), how)
 }
 
 // lockServerStarts is the lock between the clients and the removal of unused folders. Each client

@@ -36,14 +36,11 @@ func TestMain(m *testing.M) {
 		os.Exit(1)
 	}
 	os.Setenv("KOTLIN_LSP_SERVER", binary)
+	problemsInterval = 10 * time.Millisecond
 	code := m.Run()
 	os.RemoveAll(binDir)
 	os.Exit(code)
 }
-
-func noCheck([]byte) error { return nil }
-
-func noImport(bool) {}
 
 // connect returns a client of a fake server in a new cache root, and the root of the client.
 func connect(t *testing.T) (client *server.Client, rootPath string) {
@@ -75,7 +72,7 @@ func TestProxyRewritesInitializeAndCopiesBothWays(t *testing.T) {
 	projects := []lsp.Project{{Type: "gradle", Path: "file:///project", Env: map[string]string{"LSP_ANDROID_VARIANT": "debug"}}}
 	result := make(chan error, 1)
 	go func() {
-		result <- Run(clientIn, clientOut, conn, lsp.Workspace{Root: rootPath, Projects: projects}, noCheck, noImport)
+		result <- Run(clientIn, clientOut, conn, lsp.Workspace{Root: rootPath, Projects: projects})
 	}()
 	replies := bufio.NewReader(fromProxy)
 
@@ -131,7 +128,7 @@ func TestProxyGivesInitializeResponseToClient(t *testing.T) {
 	defer toProxy.Close()
 	fromProxy, clientOut := io.Pipe()
 	go func() {
-		_ = Run(clientIn, clientOut, conn, lsp.Workspace{Root: rootPath}, conn.Initialized, noImport)
+		_ = Run(clientIn, clientOut, conn, lsp.Workspace{Root: rootPath})
 	}()
 
 	if err := lsp.WriteMessage(toProxy, []byte(`{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}`)); err != nil {
@@ -153,7 +150,7 @@ func TestProxyReportsServerClose(t *testing.T) {
 	defer toProxy.Close()
 	result := make(chan error, 1)
 	go func() {
-		result <- Run(clientIn, io.Discard, conn, lsp.Workspace{Root: rootPath}, noCheck, noImport)
+		result <- Run(clientIn, io.Discard, conn, lsp.Workspace{Root: rootPath})
 	}()
 
 	if _, err := server.StopAll(root.CacheRoot()); err != nil {
@@ -171,7 +168,7 @@ func TestProxyReportsServerCloseAfterCrashWithUnreadMessage(t *testing.T) {
 	defer toProxy.Close()
 	result := make(chan error, 1)
 	go func() {
-		result <- Run(clientIn, io.Discard, conn, lsp.Workspace{Root: rootPath}, noCheck, noImport)
+		result <- Run(clientIn, io.Discard, conn, lsp.Workspace{Root: rootPath})
 	}()
 	content, err := os.ReadFile(filepath.Join(root.ServerDir(rootPath), "pid"))
 	if err != nil {
@@ -205,9 +202,8 @@ func TestProxyReportsFailedImportAndCopiesMessage(t *testing.T) {
 	conn, rootPath := connect(t)
 	clientIn, toProxy := io.Pipe()
 	fromProxy, clientOut := io.Pipe()
-	imports := make(chan bool, 1)
 	go func() {
-		_ = Run(clientIn, clientOut, conn, lsp.Workspace{Root: rootPath}, noCheck, func(failed bool) { imports <- failed })
+		_ = Run(clientIn, clientOut, conn, lsp.Workspace{Root: rootPath})
 	}()
 	replies := bufio.NewReader(fromProxy)
 	if err := lsp.WriteMessage(toProxy, []byte(`{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}`)); err != nil {
@@ -227,15 +223,14 @@ func TestProxyReportsFailedImportAndCopiesMessage(t *testing.T) {
 	if err != nil || string(reply) != failure {
 		t.Fatalf("client got %s, %v, want %s", reply, err, failure)
 	}
-	select {
-	case failed := <-imports:
-		if !failed {
-			t.Fatal("the failed import is reported as successful")
-		}
-	default:
-		t.Fatal("no report after the import error message")
+	if ended, err := conn.ImportEnded(time.Time{}); !ended || err == nil {
+		t.Fatalf("ImportEnded = %v, %v, want a failed import", ended, err)
 	}
 }
+
+type failingServer struct{ *server.Client }
+
+func (failingServer) Initialized([]byte) error { return errors.New("watcher") }
 
 func TestProxyStopsAfterFailedCheck(t *testing.T) {
 	conn, rootPath := connect(t)
@@ -243,9 +238,8 @@ func TestProxyStopsAfterFailedCheck(t *testing.T) {
 	defer toProxy.Close()
 	fromProxy, clientOut := io.Pipe()
 	result := make(chan error, 1)
-	check := func([]byte) error { return errors.New("watcher") }
 	go func() {
-		result <- Run(clientIn, clientOut, conn, lsp.Workspace{Root: rootPath}, check, noImport)
+		result <- Run(clientIn, clientOut, failingServer{conn}, lsp.Workspace{Root: rootPath})
 	}()
 
 	if err := lsp.WriteMessage(toProxy, []byte(`{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}`)); err != nil {

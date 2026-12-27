@@ -116,6 +116,16 @@ type editor struct {
 	ended    chan error
 }
 
+type importObserver struct {
+	*server.Client
+	imported chan<- bool
+}
+
+func (client importObserver) Imported(failed bool) {
+	client.Client.Imported(failed)
+	client.imported <- failed
+}
+
 // openEditor returns an editor after the first import of the root.
 func openEditor(t *testing.T, rootPath string) editor {
 	t.Helper()
@@ -134,10 +144,7 @@ func openEditor(t *testing.T, rootPath string) editor {
 	editor := editor{cacheDir: worktree.CacheDir, ended: make(chan error, 1)}
 	workspace := lsp.Workspace{Root: rootPath, Projects: sources.Projects(rootPath, worktree.CacheDir, "")}
 	go func() {
-		editor.ended <- proxy.Run(clientIn, io.Discard, client, workspace, client.Initialized, func(failed bool) {
-			client.Imported(failed)
-			imported <- failed
-		})
+		editor.ended <- proxy.Run(clientIn, io.Discard, importObserver{client, imported}, workspace)
 	}()
 	for _, message := range []string{
 		`{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}`,

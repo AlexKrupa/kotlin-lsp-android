@@ -22,7 +22,7 @@ flowchart LR
 
 | Process | Work |
 | --- | --- |
-| Proxy | Finds the root and copies the LSP messages. It adds the projects to `initialize` and sets `rootPath`, `rootUri`, and `workspaceFolders` to the root, so that all clients of the root share one index folder. It also adds the settings of the root to `initialize`: the cache folder, the variant, and the JDK. It saves the result of each import that the server reports. It replaces locations in `R.java` with the XML. At the `initialize` response, it saves the index folder and reads `server.log` for a file watcher failure. After a failure, it stops the server and sends the error to the client. If no server runs, it starts one. The Gradle run of a worktree is before this start, so the clients of other worktrees do not wait for it. After a failed import, it starts the next import. |
+| Proxy | Finds the root and copies the LSP messages. It adds the projects to `initialize` and sets `rootPath`, `rootUri`, and `workspaceFolders` to the root, so that all clients of the root share one index folder. It also adds the settings of the root to `initialize`: the cache folder, the variant, and the JDK. It saves the result of each import that the server reports, and shows the problems of the last import once. It replaces locations in `R.java` with the XML. At the `initialize` response, it saves the index folder and reads `server.log` for a file watcher failure. After a failure, it stops the server and sends the error to the client. If no server runs, it starts one. The Gradle run of a worktree is before this start, so the clients of other worktrees do not wait for it. After a failed import, it starts the next import. |
 | kotlin-lsp server | Analyzes the Kotlin code. It opens the workspace of a worktree at its first client and closes it, with its index, after the last one. Its environment is from the client that started it, without the cache folder, the variant, and the JDK of the root. It reads the library sources from `workspace.json`. It runs with `MallocLargeCache=0`, so that macOS does not keep the large memory blocks that the server frees. |
 | Seed | At the first start of a new linked worktree, copies the cache folder of the main worktree and replaces its paths. The index comes from the main worktree too, see [Index of a new worktree](#index-of-a-new-worktree). |
 | `variant set` | Saves the variant and starts the separate Gradle run. If the server in `<key>/server` still runs, it then connects a short client with the new variant. kotlin-lsp starts an import when the settings in `initialize` change, and all clients of the root get its result. The short client compares its settings with `<key>/settings`. If they are different, it waits for the end of the import and of its indexing. With no such server, no client starts. |
@@ -57,7 +57,7 @@ git common folder.
 | `<key>/copy-server` | The key and the process ID of the last server that opened the index only to copy it for another worktree |
 | `<key>/settings` | The settings of the last client, which it sends in `initialize`: the cache folder, the variant, and the JDK |
 | `<key>/index` | The index folder of kotlin-lsp for the root |
-| `<key>/import` | `succeeded` or `failed`, for the last Gradle import of the server. kotlin-lsp reports the end of an import only to the client of the root that is connected for the longest time. This client writes the file, and `variant set` waits for it. |
+| `<key>/import` | The result of the last Gradle import of the server: `succeeded`, `failed`, or `without-script` if the init script did not complete. kotlin-lsp reports the end of an import only to the client of the root that is connected for the longest time. This client writes the file. `variant set` waits for it, and the other clients read it. |
 | `<key>/lsp-library-sources.gradle` | The init script of the separate Gradle run |
 | `<key>/variant` | The variant that `variant set` saved |
 | `<key>/variants.json` | The variants of each module |
@@ -69,6 +69,7 @@ git common folder.
 | `<key>/r-src.lock` | Held during a write of `R.java` |
 | `<key>/download-started` | Has the time of `missing-sources.json` at the last start of the download. A newer list starts the download again. |
 | `<key>/last-import` | The time of the last import. The script model runs only after a new import. |
+| `<key>/problems.json` | The internal APIs that did not work in the last Gradle run, with the lost feature, the version, and the error |
 | `download.log` | Log of the background downloads of the Android SDK and Gradle sources |
 | `starts.lock` | Each client holds it shared until it saved its index folder. The removal of unused folders holds it exclusive. |
 

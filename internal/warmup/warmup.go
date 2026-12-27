@@ -55,6 +55,8 @@ func Lock() (*os.File, error) {
 type Client interface {
 	net.Conn
 	Initialized(response []byte) error
+	ImportStarted()
+	ImportCancelled()
 	Imported(failed bool)
 	ImportEnded(start time.Time) (ended bool, err error)
 }
@@ -141,6 +143,10 @@ func (session *session) converse(client Client, workspace lsp.Workspace) error {
 		}
 		if failed, found := lsp.ImportEnd(body); found {
 			client.Imported(failed)
+		} else if lsp.ImportStarted(body) {
+			client.ImportStarted()
+		} else if lsp.ImportCancelled(body) {
+			client.ImportCancelled()
 		}
 		var message serverMessage
 		if err := json.Unmarshal(body, &message); err != nil {

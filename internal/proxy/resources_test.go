@@ -66,7 +66,7 @@ func TestProxyMovesLocationsInRClassToXML(t *testing.T) {
 	defer toProxy.Close()
 	fromProxy, clientOut := io.Pipe()
 	go func() {
-		_ = Run(clientIn, clientOut, conn, lsp.Workspace{Root: rootPath}, noCheck, noImport)
+		_ = Run(clientIn, clientOut, conn, lsp.Workspace{Root: rootPath})
 	}()
 	replies := bufio.NewReader(fromProxy)
 	// The fake server sends each client message back.

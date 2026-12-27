@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"net"
+	"sync"
 	"syscall"
 
 	"github.com/AlexKrupa/kotlin-lsp-android/internal/lsp"
@@ -16,28 +17,54 @@ import (
 // ErrServerClosed means that the server closed the connection before the client.
 var ErrServerClosed = errors.New("the server closed the connection")
 
-// Run copies messages between the client and the server. It replaces locations in R.java with the XML.
-// It calls imported after each Gradle import that the server reports to this client. It calls check
-// with the initialize response. If check fails, Run sends the error to the client and ends.
-func Run(clientIn io.Reader, clientOut io.Writer, conn net.Conn, workspace lsp.Workspace, check func(response []byte) error, imported func(failed bool)) error {
-	defer conn.Close()
+// Server is the connection of one client to kotlin-lsp, with the imports of the worktree.
+type Server interface {
+	net.Conn
+	// Initialized gets the initialize response. After an error, Run sends it to the client and ends.
+	Initialized(response []byte) error
+	// ImportStarted, ImportCancelled, and Imported get the imports that the server reports to this client.
+	ImportStarted()
+	ImportCancelled()
+	Imported(failed bool)
+	// NewProblems returns the messages of an import only once.
+	NewProblems() []string
+}
+
+// Run copies messages between the client and the server. It replaces locations in R.java with the XML,
+// and it shows the problems of the imports.
+func Run(clientIn io.Reader, clientOut io.Writer, server Server, workspace lsp.Workspace) error {
+	defer server.Close()
 	done := make(chan error, 2)
+	stopped := make(chan struct{})
+	defer close(stopped)
 	initializeIDs := make(chan json.RawMessage, 1)
-	go func() { done <- copyToServer(clientIn, conn, workspace, initializeIDs) }()
-	go func() { done <- copyToClient(conn, clientOut, initializeIDs, check, imported) }()
+	go func() { done <- copyToServer(clientIn, server, workspace, initializeIDs) }()
+	go func() { done <- copyToClient(server, &messageWriter{writer: clientOut}, initializeIDs, stopped) }()
 	return <-done
 }
 
-func copyToClient(conn net.Conn, clientOut io.Writer, initializeIDs <-chan json.RawMessage, check func(response []byte) error, imported func(failed bool)) error {
-	reader := bufio.NewReader(conn)
+// messageWriter is for more than one goroutine, because lsp.WriteMessage writes a message at once.
+type messageWriter struct {
+	lock   sync.Mutex
+	writer io.Writer
+}
+
+func (output *messageWriter) Write(message []byte) (int, error) {
+	output.lock.Lock()
+	defer output.lock.Unlock()
+	return output.writer.Write(message)
+}
+
+func copyToClient(server Server, clientOut io.Writer, initializeIDs <-chan json.RawMessage, stopped <-chan struct{}) error {
+	reader := bufio.NewReader(server)
 	var initializeID json.RawMessage
-	checked := false
+	initialized := false
 	for {
 		body, err := lsp.ReadMessage(reader)
 		if err != nil {
 			return fmt.Errorf("read server message: %w", serverError(err))
 		}
-		if !checked {
+		if !initialized {
 			// The ID is here before the response, because copyToServer sends it before the request.
 			if initializeID == nil {
 				select {
@@ -46,14 +73,19 @@ func copyToClient(conn net.Conn, clientOut io.Writer, initializeIDs <-chan json.
 				}
 			}
 			if initializeID != nil && bytes.Equal(messageID(body), initializeID) {
-				checked = true
-				if err := check(body); err != nil {
-					return errors.Join(err, lsp.WriteErrorMessage(clientOut, "kotlin-lsp-android: "+err.Error()))
+				initialized = true
+				if err := server.Initialized(body); err != nil {
+					return errors.Join(err, writeErrorMessage(clientOut, err.Error()))
 				}
+				go showProblems(server, clientOut, stopped)
 			}
 		}
 		if failed, found := lsp.ImportEnd(body); found {
-			imported(failed)
+			server.Imported(failed)
+		} else if lsp.ImportStarted(body) {
+			server.ImportStarted()
+		} else if lsp.ImportCancelled(body) {
+			server.ImportCancelled()
 		}
 		if err := lsp.WriteMessage(clientOut, locateResources(body)); err != nil {
 			return fmt.Errorf("send server message to client: %w", err)

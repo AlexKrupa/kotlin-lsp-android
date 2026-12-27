@@ -80,15 +80,22 @@ func run() error {
 	}
 	failures := make(chan struct{}, 1)
 	go reimport.Run(rootPath, sources.WorkspaceFile(root.CacheDir(rootPath)), failures)
-	return proxy.Run(os.Stdin, os.Stdout, client, workspace, client.Initialized, func(failed bool) {
-		client.Imported(failed)
-		if failed {
-			select {
-			case failures <- struct{}{}:
-			default:
-			}
+	return proxy.Run(os.Stdin, os.Stdout, reimportingClient{client, failures}, workspace)
+}
+
+type reimportingClient struct {
+	*server.Client
+	failures chan<- struct{}
+}
+
+func (client reimportingClient) Imported(failed bool) {
+	client.Client.Imported(failed)
+	if failed {
+		select {
+		case client.failures <- struct{}{}:
+		default:
 		}
-	})
+	}
 }
 
 // The clients start the new servers.

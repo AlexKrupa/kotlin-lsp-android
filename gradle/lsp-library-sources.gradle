@@ -1,5 +1,7 @@
 import groovy.json.JsonOutput
 import groovy.json.JsonSlurper
+import groovy.transform.Field
+import java.lang.reflect.InvocationTargetException
 import java.nio.channels.FileChannel
 import java.nio.channels.OverlappingFileLockException
 import java.nio.charset.StandardCharsets
@@ -39,6 +41,79 @@ class LspFiles {
         def temp = File.createTempFile(target.name, '.tmp', target.parentFile)
         temp.setText(text, StandardCharsets.UTF_8.name())
         Files.move(temp.toPath(), target.toPath(), StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE)
+    }
+
+    static void finishImport(File outputDir, Collection<Map<String, String>> problems) {
+        writeAtomically(new File(outputDir, 'problems.json'), [problems: problems])
+        // `script-model` runs only for a model older than this file. The proxy reports an import that
+        // does not change it.
+        def lastImport = new File(outputDir, 'last-import')
+        lastImport.createNewFile()
+        lastImport.setLastModified(System.currentTimeMillis())
+    }
+}
+
+class LspWrongResult extends Exception {
+    LspWrongResult(String message) {
+        super(message)
+    }
+}
+
+// An update can break an internal API with no notice. The proxy shows the problems in the editor.
+class LspInternalApis {
+    private static final Logger LOGGER = Logging.getLogger(LspInternalApis)
+
+    private Set<Map<String, String>> problems = new LinkedHashSet<Map<String, String>>()
+
+    // All builds of the tree get the same set, so that each of them writes the full list.
+    void shareProblems(Gradle rootGradle) {
+        def properties = rootGradle.extensions.extraProperties
+        if (!properties.has('lspProblems')) {
+            properties.set('lspProblems', problems)
+        }
+        problems = properties.get('lspProblems') as Set<Map<String, String>>
+    }
+
+    // `use` has the texts of the message, and the result after an error in `otherwise`.
+    Object call(Map<String, ?> use, Closure action) {
+        try {
+            return action()
+        } catch (Throwable e) {
+            def error = e instanceof InvocationTargetException ? e.cause : e
+            // The text of most errors is different in each module.
+            def problem = [
+                product: use.product.toString(),
+                lost   : use.lost.toString(),
+                api    : use.api.toString(),
+                error  : error instanceof LspWrongResult ? error.message : error.class.simpleName,
+            ]
+            def isNew = false
+            synchronized (problems) {
+                isNew = problems.add(problem)
+            }
+            if (isNew) {
+                LOGGER.warn("kotlin-lsp-android: cannot use ${use.api} of ${use.product}. Lost: ${use.lost}", error)
+            }
+            return use.otherwise
+        }
+    }
+
+    List<Map<String, String>> getProblems() {
+        synchronized (problems) {
+            return problems.toList()
+        }
+    }
+
+    // The version in the name of the jar. A class that Gradle generates has no jar.
+    static String versionOf(Class type) {
+        for (def current = type; current != null; current = current.superclass) {
+            def jar = current.protectionDomain?.codeSource?.location?.path
+            if (jar != null) {
+                def match = jar =~ /-(\d[^\/]*?)(-gradle\d+)?\.jar$/
+                return match.find() ? match.group(1) : 'of an unknown version'
+            }
+        }
+        return 'of an unknown version'
     }
 }
 
@@ -217,6 +292,9 @@ abstract class LspLibrarySourcesTask extends DefaultTask {
     @Input
     abstract Property<String> getBuildPath()
 
+    @Input
+    abstract ListProperty<Map<String, String>> getProblems()
+
     @Internal
     abstract Property<String> getOutputDir()
 
@@ -297,7 +375,7 @@ abstract class LspLibrarySourcesTask extends DefaultTask {
             modules.putAll(fragment.modules)
             selected.putAll(fragment.selected)
             merged.each { kind, roots -> LspRoots.addAll(roots, fragment[kind]) }
-            // An older script wrote neither.
+            // An older script did not write these.
             classesJars.addAll(fragment.classesJars ?: [])
             sourceSets.putAll(fragment.sourceSets ?: [:])
         }
@@ -349,10 +427,7 @@ abstract class LspLibrarySourcesTask extends DefaultTask {
             androidPlatforms: missingPlatforms,
             gradleVersions  : missingGradleVersions,
         ])
-        // `script-model` runs only for a model older than this file.
-        def lastImport = new File(outputDir, 'last-import')
-        lastImport.createNewFile()
-        lastImport.setLastModified(System.currentTimeMillis())
+        LspFiles.finishImport(outputDir, problems.get())
     }
 
     // The server reads a jar at a path only once.
@@ -499,6 +574,13 @@ abstract class LspLibrarySourcesTask extends DefaultTask {
         return roots.sort()
     }
 }
+
+Gradle rootOf(Gradle gradle) {
+    return gradle.parent == null ? gradle : rootOf(gradle.parent)
+}
+
+@Field
+final LspInternalApis internalApis = new LspInternalApis()
 
 void registerModuleTask(Project project, Action<LspLibrarySourcesModuleTask> configure) {
     def moduleTask = project.tasks.register('lspLibrarySourcesModule', LspLibrarySourcesModuleTask) { task ->
@@ -678,12 +760,26 @@ void addRClasses(Project project) {
     def isLibrary = project.pluginManager.hasPlugin('com.android.library')
     def rClassTask = isLibrary ? 'GenerateLibraryRFileTask' : 'LinkApplicationAndroidResourcesTask'
     def androidComponents = project.extensions.getByName('androidComponents')
-    def rClassTaskType = androidComponents.class.classLoader.loadClass("com.android.build.gradle.internal.res.$rClassTask")
+    def rClassTaskType = internalApis.call(
+        product: "AGP ${LspInternalApis.versionOf(androidComponents.class)}",
+        lost: 'R names of libraries, and new R names of other modules',
+        api: "${rClassTask}.getRClassOutputJar",
+    ) {
+        def type = androidComponents.class.classLoader.loadClass("com.android.build.gradle.internal.res.$rClassTask")
+        type.getMethod('setVariantName', String)
+        if (!RegularFileProperty.isAssignableFrom(type.getMethod('getRClassOutputJar').returnType)) {
+            throw new LspWrongResult('The result is not a RegularFileProperty')
+        }
+        return type
+    }
     androidComponents.onVariants(androidComponents.selector().all(), { variant ->
         try {
             addSourceFolder(variant, new File(moduleFolder, 'main'))
             variant.nestedComponents.findAll { it.name == "${variant.name}AndroidTest".toString() }.each {
                 addSourceFolder(it, new File(moduleFolder, 'androidTest'))
+            }
+            if (rClassTaskType == null) {
+                return
             }
             // The import takes the R jar of the first task by name. The jar of the AGP task can be old.
             project.tasks.register("androidLspRClasses${variant.name.capitalize()}", rClassTaskType) {
@@ -727,6 +823,14 @@ class LspRClassFiles implements Spec<FileTreeElement>, Serializable {
     }
 }
 
+@Field
+final Map<String, String> JAVA_SOURCES = [
+    'com.google.devtools.ksp.gradle.KspAATask'                  : 'kspConfig.javaSourceRoots',
+    'org.jetbrains.kotlin.gradle.internal.KaptGenerateStubsTask': 'additionalSources',
+    'org.jetbrains.kotlin.gradle.internal.KaptTask'             : 'source',
+    'org.jetbrains.kotlin.gradle.tasks.KotlinCompile'           : 'javaSources',
+]
+
 // With KSP or kapt, the import runs build tasks. They need the same inputs as in a build of the user.
 void hideRClassesFromTasks(Gradle gradle) {
     def outputPath = System.getenv('KOTLIN_LSP_ANDROID_OUTPUT')
@@ -741,6 +845,7 @@ void hideRClassesFromTasks(Gradle gradle) {
                 if (task instanceof PatternFilterable && !(task instanceof AbstractCopyTask)) {
                     task.exclude(rClassFiles)
                 }
+                checkJavaSources(task)
                 javaSourcesOf(task).findAll { it instanceof ConfigurableFileCollection }.each {
                     try {
                         it.setFrom(rClassFiles.remove(it))
@@ -751,6 +856,27 @@ void hideRClassesFromTasks(Gradle gradle) {
                 }
             } catch (Throwable e) {
                 task.logger.warn("kotlin-lsp-android: cannot remove the R.java files from ${task.path}", e)
+            }
+        }
+    }
+}
+
+// Without this check, a task with a renamed property looks like a task with no Java sources.
+void checkJavaSources(Task task) {
+    for (Class type = task.class; type != null; type = type.superclass) {
+        def property = JAVA_SOURCES[type.name]
+        if (property == null) {
+            continue
+        }
+        def product = type.name.startsWith('com.google.devtools.ksp.') ? 'KSP' : 'Kotlin'
+        internalApis.call(
+            product: "$product ${LspInternalApis.versionOf(type)}",
+            lost: 'equal task inputs in an import and in a build, so a build can run KSP, kapt, and Kotlin tasks again',
+            api: "${type.simpleName}.$property",
+        ) {
+            def sources = property.split('\\.').inject(task) { object, name -> object."$name" }
+            if (!(sources instanceof ConfigurableFileCollection)) {
+                throw new LspWrongResult('The result is not a ConfigurableFileCollection')
             }
         }
     }
@@ -807,6 +933,8 @@ gradle.rootProject { root ->
             task.outputDir.set(root.providers.environmentVariable('KOTLIN_LSP_ANDROID_OUTPUT'))
             task.gradleUserHome.set(root.gradle.gradleUserHomeDir.absolutePath)
             task.gradleHome.set(root.gradle.gradleHomeDir?.absolutePath)
+            // The configuration cache stores the value, after all calls of internal APIs.
+            task.problems.set(root.provider { internalApis.problems })
             task.gradleSources.set(root.providers.environmentVariable('KOTLIN_LSP_GRADLE_SOURCES'))
             // The separate run starts the task only in the root build. The import starts it in
             // each build.
@@ -820,12 +948,21 @@ gradle.rootProject { root ->
     }
 }
 
-// The APIs below need Gradle 9. An older Gradle gets no library sources and no R classes, and its import still works.
+// The APIs below need Gradle 9. An older Gradle gets none of the features, and its import still works.
 if (org.gradle.util.GradleVersion.current() < org.gradle.util.GradleVersion.version('9.0')) {
     logger.warn("kotlin-lsp-android: Gradle ${gradle.gradleVersion} is older than 9.0, no library sources")
+    def outputPath = System.getenv('KOTLIN_LSP_ANDROID_OUTPUT')
+    if (outputPath != null && gradle.parent == null) {
+        try {
+            LspFiles.finishImport(new File(outputPath), [])
+        } catch (Throwable e) {
+            logger.warn("kotlin-lsp-android: cannot write to $outputPath", e)
+        }
+    }
     return
 }
 
+internalApis.shareProblems(rootOf(gradle))
 hideRClassesFromTasks(gradle)
 
 gradle.allprojects { project ->

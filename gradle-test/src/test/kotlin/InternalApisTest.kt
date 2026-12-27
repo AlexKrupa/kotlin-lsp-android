@@ -1,0 +1,113 @@
+import java.io.File
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.jsonArray
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
+import org.junit.jupiter.api.Assertions.assertEquals
+import org.junit.jupiter.api.Assertions.assertTrue
+import org.junit.jupiter.api.Test
+
+class InternalApisTest : FixtureBuildTest() {
+
+    private val outputDir by lazy { File(tempDir, "out") }
+    private val problemsFile by lazy { File(outputDir, "problems.json") }
+
+    private fun problems(): List<Map<String, String>> =
+        Json.parseToJsonElement(problemsFile.readText()).jsonObject.getValue("problems").jsonArray
+            .map { problem -> problem.jsonObject.mapValues { it.value.jsonPrimitive.content } }
+
+    /** The init script after an update that removed the API. */
+    private fun scriptWithoutApi(name: String): File = changedScript(name, "removedApi")
+
+    private fun changedScript(old: String, new: String): File {
+        val text = initScript.readText()
+        require(old in text) { "the init script does not use $old" }
+        return File(tempDir, "broken.gradle").apply { writeText(text.replace(old, new)) }
+    }
+
+    @Test
+    fun writesNoProblemWithKnownVersions() {
+        val projectDir = copyFixture("android")
+
+        runInitScript(projectDir, outputDir, listOf(":lib:compileDebugKotlin"))
+
+        assertEquals(emptyList<Map<String, String>>(), problems())
+    }
+
+    @Test
+    fun keepsProblemUntilFix() {
+        val projectDir = copyFixture("android")
+        val script = scriptWithoutApi("getRClassOutputJar")
+        val expected = listOf("GenerateLibraryRFileTask", "LinkApplicationAndroidResourcesTask").map {
+            mapOf(
+                "product" to "AGP 9.3.2",
+                "lost" to "R names of libraries, and new R names of other modules",
+                "api" to "$it.removedApi",
+                "error" to "NoSuchMethodException",
+            )
+        }
+
+        runInitScript(projectDir, outputDir, script = script)
+        assertEquals(expected.toSet(), problems().toSet())
+        // The first run writes files that are inputs of the configuration.
+        runInitScript(projectDir, outputDir, script = script)
+        problemsFile.delete()
+        val cachedRun = runInitScript(projectDir, outputDir, script = script)
+        assertTrue("Reusing configuration cache" in cachedRun.output, cachedRun.output)
+        assertEquals(expected.toSet(), problems().toSet())
+        runInitScript(projectDir, outputDir)
+
+        assertEquals(emptyList<Map<String, String>>(), problems())
+    }
+
+    @Test
+    fun writesProblemOfModulesAndBuildsOnce() {
+        val projectDir = copyFixture("android")
+        copyFixture("resources", File(projectDir, "other"))
+        File(projectDir, "settings.gradle.kts").appendText("\nincludeBuild(\"other\")\n")
+
+        runInitScript(projectDir, outputDir, script = scriptWithoutApi("getRClassOutputJar"))
+
+        assertEquals(2, problems().size, problems().toString())
+    }
+
+    @Test
+    fun removesProblemOfRemovedIncludedBuild() {
+        val projectDir = copyFixture("jvm-only")
+        copyFixture("android", File(projectDir, "other"))
+        val settings = File(projectDir, "settings.gradle.kts")
+        val oldSettings = settings.readText()
+        settings.appendText("\nincludeBuild(\"other\")\n")
+        runInitScript(projectDir, outputDir, script = scriptWithoutApi("getRClassOutputJar"))
+        assertEquals(2, problems().size, problems().toString())
+        settings.writeText(oldSettings)
+
+        runInitScript(projectDir, outputDir)
+
+        assertEquals(emptyList<Map<String, String>>(), problems())
+    }
+
+    @Test
+    fun writesProblemOfRenamedTaskProperty() {
+        val projectDir = copyFixture("android")
+
+        runInitScript(projectDir, outputDir, listOf(":lib:compileDebugKotlin"), script = scriptWithoutApi("javaSources"))
+
+        val problem = problems().single()
+        assertTrue(problem.getValue("product").matches(Regex("""Kotlin \d+\.\d+\.\d+""")), problem.toString())
+        assertEquals("KotlinCompile.removedApi", problem["api"])
+        assertEquals("MissingPropertyException", problem["error"])
+    }
+
+    @Test
+    fun marksImportOfOldGradleWithNoProblem() {
+        val projectDir = copyFixture("jvm-only")
+        outputDir.mkdirs()
+        problemsFile.writeText("""{"problems": [{"product": "AGP 9.6.0"}]}""")
+
+        runInitScript(projectDir, outputDir, gradleVersion = "8.14.3", tasks = emptyList())
+
+        assertTrue(File(outputDir, "last-import").isFile)
+        assertEquals(emptyList<Map<String, String>>(), problems())
+    }
+}

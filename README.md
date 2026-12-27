@@ -192,6 +192,12 @@ brew upgrade kotlin-lsp; and kotlin-lsp restart
 Neovim and Claude Code reconnect by themselves and start the new version. Other LSP clients can need a
 restart. A server with no client starts again at its next use.
 
+### Error messages after an update
+
+The binary uses internal APIs of the Android Gradle plugin, Gradle, the Kotlin and KSP plugins, and
+kotlin-lsp. If an update breaks one of them, the import still succeeds. For most of them, the editor
+shows an error with the lost feature, the API, the version, and the cause.
+
 ### Root properties
 
 To configure a root, put the optional file `.kotlin-lsp.properties` in it. Each line is `key=value`. A line that starts with `#` is a comment.

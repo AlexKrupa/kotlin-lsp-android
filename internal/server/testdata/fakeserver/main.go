@@ -200,7 +200,10 @@ func initialize(systemPath string, body []byte, request initializeRequest) []byt
 	response, err := json.Marshal(map[string]any{
 		"jsonrpc": "2.0",
 		"id":      request.ID,
-		"result":  map[string]any{"capabilities": map[string]any{"experimental": experimental}},
+		"result": map[string]any{
+			"capabilities": map[string]any{"experimental": experimental},
+			"serverInfo":   map[string]any{"version": "ILS-271.2085.0"},
+		},
 	})
 	if err != nil {
 		log.Fatal(err)

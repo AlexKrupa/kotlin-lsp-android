@@ -125,6 +125,22 @@ func IndexDir(response []byte) (string, bool) {
 	return strings.CutSuffix(message.Result.Capabilities.Experimental.IndexDir, indexDirSuffix)
 }
 
+// ServerVersion returns the version of kotlin-lsp in its initialize response, for example
+// "271.6135.0", or "".
+func ServerVersion(response []byte) string {
+	var message struct {
+		Result struct {
+			ServerInfo struct {
+				Version string `json:"version"`
+			} `json:"serverInfo"`
+		} `json:"result"`
+	}
+	if err := json.Unmarshal(response, &message); err != nil {
+		return ""
+	}
+	return strings.TrimPrefix(message.Result.ServerInfo.Version, "ILS-")
+}
+
 func FileURI(path string) string {
 	return (&url.URL{Scheme: "file", Path: path}).String()
 }

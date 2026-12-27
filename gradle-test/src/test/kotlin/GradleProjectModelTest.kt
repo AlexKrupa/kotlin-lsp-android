@@ -6,8 +6,6 @@ import org.junit.jupiter.api.Test
 
 class GradleProjectModelTest : FixtureBuildTest() {
 
-    private val initScript = File(System.getProperty("initScript"))
-
     @Test
     fun buildsModelWithNoTasksWhenTaskFailsAtCreation() {
         val projectDir = copyFixture("jvm-only")
