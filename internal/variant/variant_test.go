@@ -2,18 +2,16 @@ package variant
 
 import (
 	"fmt"
-	"net"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"reflect"
-	"strconv"
 	"strings"
-	"syscall"
 	"testing"
 	"time"
 
 	"github.com/AlexKrupa/kotlin-lsp-android/internal/properties"
+	"github.com/AlexKrupa/kotlin-lsp-android/internal/root"
 	"github.com/AlexKrupa/kotlin-lsp-android/internal/server"
 )
 
@@ -78,48 +76,46 @@ func fakeGradlew(t *testing.T, root, body string) {
 	}
 }
 
-// startServer starts a fake server for cacheDir, kills it at the end of the test, and returns its
-// port.
-func startServer(t *testing.T, root, cacheDir string) string {
+// newRoot returns a root in a new cache root and its cache folder with the variants of twoModules. Its
+// server stops at the end of the test.
+func newRoot(t *testing.T) (rootPath, cacheDir string) {
 	t.Helper()
-	scriptPath := filepath.Join(cacheDir, "lsp-library-sources.gradle")
-	conn, err := server.Ensure(root, cacheDir, server.Env(cacheDir, scriptPath, properties.Properties{}), func() {})
-	if err != nil {
-		t.Fatal(err)
-	}
-	conn.Close()
+	cacheRoot := t.TempDir()
+	t.Setenv("KOTLIN_LSP_CACHE", cacheRoot)
 	t.Cleanup(func() {
-		content, err := os.ReadFile(filepath.Join(cacheDir, "pid"))
-		if err != nil {
-			return
-		}
-		if pid, err := strconv.Atoi(strings.TrimSpace(string(content))); err == nil {
-			_ = syscall.Kill(pid, syscall.SIGKILL)
+		if _, err := server.StopAll(cacheRoot); err != nil {
+			t.Error(err)
 		}
 	})
-	content, err := os.ReadFile(filepath.Join(cacheDir, "port"))
+	rootPath = t.TempDir()
+	cacheDir = root.CacheDir(rootPath)
+	if err := os.Mkdir(cacheDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	writeVariants(t, cacheDir, twoModules)
+	return rootPath, cacheDir
+}
+
+func connect(t *testing.T, rootPath string) {
+	t.Helper()
+	worktree, err := server.OpenWorktree(rootPath)
 	if err != nil {
 		t.Fatal(err)
 	}
-	port, _, _ := strings.Cut(string(content), "\n")
-	return port
-}
-
-func assertPortClosed(t *testing.T, port string) {
-	t.Helper()
-	if conn, err := net.DialTimeout("tcp", net.JoinHostPort("127.0.0.1", port), time.Second); err == nil {
-		conn.Close()
-		t.Errorf("port %s is still open", port)
+	defer worktree.Close()
+	client, err := worktree.Connect(properties.Properties{})
+	if err != nil {
+		t.Fatal(err)
 	}
+	client.Close()
 }
 
 func TestSetRejectsUnknownName(t *testing.T) {
-	root, cacheDir := t.TempDir(), t.TempDir()
-	marker := filepath.Join(root, "marker")
-	fakeGradlew(t, root, "touch "+marker)
-	writeVariants(t, cacheDir, twoModules)
+	rootPath, cacheDir := newRoot(t)
+	marker := filepath.Join(rootPath, "marker")
+	fakeGradlew(t, rootPath, "touch "+marker)
 
-	err := Set(root, cacheDir, "prodBeta")
+	err := Set(rootPath, "prodBeta")
 
 	if err == nil {
 		t.Fatal("Set accepted an unknown name")
@@ -138,13 +134,12 @@ func TestSetRejectsUnknownName(t *testing.T) {
 }
 
 func TestSetWritesFileRunsPrepareAndStops(t *testing.T) {
-	root, cacheDir := t.TempDir(), t.TempDir()
-	report := filepath.Join(root, "report")
-	fakeGradlew(t, root, `echo "$LSP_ANDROID_VARIANT" > `+report)
-	writeVariants(t, cacheDir, twoModules)
-	port := startServer(t, root, cacheDir)
+	rootPath, cacheDir := newRoot(t)
+	report := filepath.Join(rootPath, "report")
+	fakeGradlew(t, rootPath, `echo "$LSP_ANDROID_VARIANT" > `+report)
+	connect(t, rootPath)
 
-	if err := Set(root, cacheDir, "demoDebug"); err != nil {
+	if err := Set(rootPath, "demoDebug"); err != nil {
 		t.Fatal(err)
 	}
 
@@ -162,19 +157,62 @@ func TestSetWritesFileRunsPrepareAndStops(t *testing.T) {
 	if strings.TrimSpace(string(recorded)) != "demoDebug" {
 		t.Errorf("gradlew saw LSP_ANDROID_VARIANT = %q, want demoDebug", recorded)
 	}
-	assertPortClosed(t, port)
+	if server.Opened(cacheDir) {
+		t.Error("the server still runs")
+	}
 }
 
 func TestSetStopsServerWhenPrepareFails(t *testing.T) {
-	root, cacheDir := t.TempDir(), t.TempDir()
-	fakeGradlew(t, root, "exit 3")
-	writeVariants(t, cacheDir, twoModules)
-	port := startServer(t, root, cacheDir)
+	rootPath, cacheDir := newRoot(t)
+	fakeGradlew(t, rootPath, "exit 3")
+	connect(t, rootPath)
 
-	err := Set(root, cacheDir, "debug")
+	err := Set(rootPath, "debug")
 
-	if err == nil || !strings.Contains(err.Error(), root) {
-		t.Fatalf("error = %v, want the Prepare error that names %s", err, root)
+	if err == nil || !strings.Contains(err.Error(), rootPath) {
+		t.Fatalf("error = %v, want the Prepare error that names %s", err, rootPath)
 	}
-	assertPortClosed(t, port)
+	if server.Opened(cacheDir) {
+		t.Error("the server still runs")
+	}
+}
+
+func TestSetKeepsNewClientsOutUntilPrepareEnds(t *testing.T) {
+	rootPath, _ := newRoot(t)
+	started, finish := filepath.Join(rootPath, "started"), filepath.Join(rootPath, "finish")
+	fakeGradlew(t, rootPath, "touch "+started+"; while [ ! -e "+finish+" ]; do sleep 0.05; done")
+	set := make(chan error, 1)
+	go func() { set <- Set(rootPath, "demoDebug") }()
+	for deadline := time.Now().Add(5 * time.Second); ; time.Sleep(10 * time.Millisecond) {
+		if _, err := os.Stat(started); err == nil {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("gradlew did not start")
+		}
+	}
+
+	opened := make(chan error, 1)
+	go func() {
+		worktree, err := server.OpenWorktree(rootPath)
+		if err == nil {
+			worktree.Close()
+		}
+		opened <- err
+	}()
+
+	select {
+	case err := <-opened:
+		t.Errorf("the worktree opened during the Gradle run, error: %v", err)
+	case <-time.After(300 * time.Millisecond):
+	}
+	if err := os.WriteFile(finish, nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := <-set; err != nil {
+		t.Errorf("Set returned error: %v", err)
+	}
+	if err := <-opened; err != nil {
+		t.Errorf("OpenWorktree returned error: %v", err)
+	}
 }

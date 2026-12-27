@@ -1,16 +1,17 @@
 // Command fakeserver is a stand-in for kotlin-lsp in tests. It accepts the server arguments of
-// server.Ensure and echoes each LSP message back to its sender.
+// Worktree.Connect, answers an initialize request, and echoes each other LSP message back to its
+// sender.
 //
-// In the --system-path folder, it adds one line to `starts` for each start and writes its
-// environment to `env`. With FAKE_SERVER_SILENT set, it never listens. With
-// FAKE_SERVER_WATCHER_FAILURE set, it prints the file watcher failure of kotlin-lsp to stdout at
-// each initialize request, before the echo. At each initialize request, it also creates the index
-// folder `workspaces/key/index/kotlin-server` in the --system-path folder and prints its index line,
-// unless FAKE_SERVER_NO_INDEX is set.
+// In the --system-path folder, it adds one line to `starts` for each start, writes its environment to
+// `env`, and adds each initialize request as one line to `initializes`. With FAKE_SERVER_SILENT set,
+// it never listens. With FAKE_SERVER_WATCHER_FAILURE set, it prints the file watcher failure of
+// kotlin-lsp to stdout before each initialize response. The response has the index folder
+// `workspaces/<name of the root>` in the --system-path folder, unless FAKE_SERVER_NO_INDEX is set.
 package main
 
 import (
 	"bufio"
+	"encoding/json"
 	"flag"
 	"fmt"
 	"log"
@@ -31,14 +32,7 @@ func main() {
 	flag.String("log-category", "", "ignored")
 	flag.Parse()
 
-	starts, err := os.OpenFile(filepath.Join(*systemPath, "starts"), os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o644)
-	if err != nil {
-		log.Fatal(err)
-	}
-	if _, err := starts.WriteString("start\n"); err != nil {
-		log.Fatal(err)
-	}
-	starts.Close()
+	appendLine(filepath.Join(*systemPath, "starts"), "start")
 	if err := os.WriteFile(filepath.Join(*systemPath, "env"), []byte(strings.Join(os.Environ(), "\n")), 0o644); err != nil {
 		log.Fatal(err)
 	}
@@ -75,7 +69,7 @@ func echo(conn net.Conn, systemPath string) {
 			return
 		}
 		if strings.Contains(string(body), `"method":"initialize"`) {
-			initialize(systemPath)
+			body = initialize(systemPath, body)
 		}
 		if err := lsp.WriteMessage(conn, body); err != nil {
 			return
@@ -83,17 +77,46 @@ func echo(conn net.Conn, systemPath string) {
 	}
 }
 
-// The watcher failure comes first, so that a test sees it at the poll that finds the index line.
-func initialize(systemPath string) {
+func initialize(systemPath string, request []byte) []byte {
+	appendLine(filepath.Join(systemPath, "initializes"), string(request))
 	if os.Getenv("FAKE_SERVER_WATCHER_FAILURE") != "" {
 		fmt.Println("com.jetbrains.analyzer.filewatcher.FileWatcherException: Ought to always succeed")
 	}
-	if os.Getenv("FAKE_SERVER_NO_INDEX") != "" {
-		return
+	var message struct {
+		ID     json.RawMessage `json:"id"`
+		Params struct {
+			RootPath string `json:"rootPath"`
+		} `json:"params"`
 	}
-	indexPath := filepath.Join(systemPath, "workspaces", "key", "index", "kotlin-server")
-	if err := os.MkdirAll(indexPath, 0o755); err != nil {
+	if err := json.Unmarshal(request, &message); err != nil {
 		log.Fatal(err)
 	}
-	fmt.Println("2026-11-28 00:00:00,000 [    1]   INFO - #c.i.l.s.w.LsWorkspaceKt - Index directory: " + indexPath)
+	experimental := map[string]string{}
+	if os.Getenv("FAKE_SERVER_NO_INDEX") == "" {
+		indexPath := filepath.Join(systemPath, "workspaces", filepath.Base(message.Params.RootPath), "index", "kotlin-server")
+		if err := os.MkdirAll(indexPath, 0o755); err != nil {
+			log.Fatal(err)
+		}
+		experimental["indexDir"] = indexPath
+	}
+	response, err := json.Marshal(map[string]any{
+		"jsonrpc": "2.0",
+		"id":      message.ID,
+		"result":  map[string]any{"capabilities": map[string]any{"experimental": experimental}},
+	})
+	if err != nil {
+		log.Fatal(err)
+	}
+	return response
+}
+
+func appendLine(path, line string) {
+	file, err := os.OpenFile(path, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o644)
+	if err != nil {
+		log.Fatal(err)
+	}
+	defer file.Close()
+	if _, err := file.WriteString(line + "\n"); err != nil {
+		log.Fatal(err)
+	}
 }

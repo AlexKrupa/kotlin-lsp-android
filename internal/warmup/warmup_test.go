@@ -55,7 +55,7 @@ func (server *fakeServer) send(body string) {
 func run(conn net.Conn, root string, timeout time.Duration) chan error {
 	done := make(chan error, 1)
 	projects := []lsp.Project{{Type: "jsonFile", Path: "file:///cache/workspace.json"}}
-	go func() { done <- Run(conn, root, projects, timeout, func() error { return nil }) }()
+	go func() { done <- Run(conn, root, projects, timeout, func([]byte) error { return nil }) }()
 	return done
 }
 
@@ -119,7 +119,7 @@ func TestRunFailsAfterTimeout(t *testing.T) {
 func TestRunFailsAfterFailedCheck(t *testing.T) {
 	server, conn := newFakeServer(t)
 	done := make(chan error, 1)
-	check := func() error { return errors.New("watcher") }
+	check := func([]byte) error { return errors.New("watcher") }
 	go func() { done <- Run(conn, "/src/app", nil, time.Minute, check) }()
 	server.read()
 

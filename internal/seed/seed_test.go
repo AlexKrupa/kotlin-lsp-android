@@ -8,6 +8,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/AlexKrupa/kotlin-lsp-android/internal/properties"
 	"github.com/AlexKrupa/kotlin-lsp-android/internal/root"
 	"github.com/AlexKrupa/kotlin-lsp-android/internal/server"
 )
@@ -77,7 +78,7 @@ func writeFile(t *testing.T, path, content string) {
 	}
 }
 
-// fillMainCache writes a cache folder for mainRoot and an index folder that its server.log names.
+// fillMainCache writes a cache folder for mainRoot with the record of an index folder.
 // It returns the index folder.
 func fillMainCache(t *testing.T, mainRoot string) string {
 	t.Helper()
@@ -92,7 +93,7 @@ func fillMainCache(t *testing.T, mainRoot string) string {
 	rocks := filepath.Join(mainIndex, "index", "kotlin-server", "rocks", "v241")
 	writeFile(t, filepath.Join(rocks, "000001.sst"), "sst")
 	writeFile(t, filepath.Join(rocks, "LOCK"), "")
-	writeFile(t, filepath.Join(mainCache, "server.log"), "INFO - #c.i.l.s.w.LsWorkspaceKt - Index directory: "+mainIndex+"/index/kotlin-server\n")
+	writeFile(t, filepath.Join(mainCache, "index"), mainIndex)
 	return mainIndex
 }
 
@@ -110,27 +111,25 @@ func exists(path string) bool {
 	return err == nil
 }
 
-func run(t *testing.T, rootPath string) (Result, string) {
+func cloneIndexOf(t *testing.T, rootPath string) string {
 	t.Helper()
-	cacheDir := root.CacheDir(rootPath)
-	t.Cleanup(func() {
-		if err := server.Stop(cacheDir); err != nil {
-			t.Error(err)
-		}
-	})
-	return Run(rootPath, cacheDir, os.Environ()), cacheDir
+	worktree, err := server.OpenWorktree(rootPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer worktree.Close()
+	return CloneIndex(worktree, properties.Properties{})
 }
 
-func TestRunCopiesCacheAndIndexOfMainWorktree(t *testing.T) {
+func TestCopyCacheReplacesPathsOfMainWorktree(t *testing.T) {
 	mainRoot, linkedRoot := newWorktrees(t)
-	mainIndex := fillMainCache(t, mainRoot)
-	mainCache := root.CacheDir(mainRoot)
+	fillMainCache(t, mainRoot)
+	mainCache, cacheDir := root.CacheDir(mainRoot), root.CacheDir(linkedRoot)
 
-	result, cacheDir := run(t, linkedRoot)
-
-	if !result.CacheComplete || !strings.HasPrefix(result.ClonedIndex, cacheDir+"/") {
-		t.Fatalf("Run = %+v, want a complete cache and an index under %s", result, cacheDir)
+	if !CopyCache(linkedRoot, cacheDir) {
+		t.Fatal("CopyCache = false, want a copy")
 	}
+
 	for _, name := range []string{"workspace.json", "gradle-scripts.json"} {
 		content := readFile(t, filepath.Join(cacheDir, "library-sources", name))
 		for _, want := range []string{cacheDir + "/library-sources/java-sources/a", linkedRoot + "/app"} {
@@ -149,89 +148,75 @@ func TestRunCopiesCacheAndIndexOfMainWorktree(t *testing.T) {
 			t.Fatalf("%s is not copied", name)
 		}
 	}
-	rocks := filepath.Join(result.ClonedIndex, "index", "kotlin-server", "rocks", "v241")
+	if exists(filepath.Join(cacheDir, "index")) {
+		t.Fatal("the record of the main index is copied")
+	}
+}
+
+func TestCopyCacheSkipsRClassJarsOfOldFolder(t *testing.T) {
+	mainRoot, linkedRoot := newWorktrees(t)
+	fillMainCache(t, mainRoot)
+	writeFile(t, filepath.Join(root.CacheDir(mainRoot), "server.log"), "")
+	cacheDir := root.CacheDir(linkedRoot)
+
+	if !CopyCache(linkedRoot, cacheDir) {
+		t.Fatal("CopyCache = false, want a copy")
+	}
+
+	if exists(filepath.Join(cacheDir, "r-jars")) || !exists(filepath.Join(cacheDir, "variants.json")) {
+		t.Fatal("the copy has the r-jars of an old folder, or no variants.json")
+	}
+}
+
+func TestCopyCacheSkipsRootWithNoMainCache(t *testing.T) {
+	mainRoot, linkedRoot := newWorktrees(t)
+	for name, rootPath := range map[string]string{
+		"no main cache":   linkedRoot,
+		"outside git":     tempDir(t),
+		"a main worktree": mainRoot,
+	} {
+		cacheDir := root.CacheDir(rootPath)
+		if CopyCache(rootPath, cacheDir) || exists(filepath.Join(cacheDir, "library-sources")) {
+			t.Errorf("%s: CopyCache made a copy, want none", name)
+		}
+	}
+}
+
+func TestCloneIndexFillsIndexFolder(t *testing.T) {
+	mainRoot, linkedRoot := newWorktrees(t)
+	mainIndex := fillMainCache(t, mainRoot)
+
+	clonedIndex := cloneIndexOf(t, linkedRoot)
+
+	if recorded, _ := server.RecordedIndexDir(root.CacheDir(linkedRoot)); clonedIndex == "" || clonedIndex != recorded {
+		t.Fatalf("CloneIndex = %q, want the recorded index folder %q", clonedIndex, recorded)
+	}
+	rocks := filepath.Join(clonedIndex, "index", "kotlin-server", "rocks", "v241")
 	if !exists(filepath.Join(rocks, "000001.sst")) || exists(filepath.Join(rocks, "LOCK")) {
 		t.Fatalf("index clone %s has no 000001.sst or still has LOCK", rocks)
 	}
 	if !exists(filepath.Join(mainIndex, "index", "kotlin-server", "rocks", "v241", "LOCK")) {
 		t.Fatal("the LOCK of the main index is gone")
 	}
-	if starts := strings.Count(readFile(t, filepath.Join(cacheDir, "starts")), "\n"); starts != 1 {
-		t.Fatalf("server starts = %d, want 1", starts)
+	if server.Opened(root.CacheDir(linkedRoot)) {
+		t.Fatal("the server still runs after CloneIndex")
 	}
 }
 
-func TestRunSkipsMainWorktree(t *testing.T) {
-	mainRoot, _ := newWorktrees(t)
-	fillMainCache(t, mainRoot)
-
-	result, cacheDir := run(t, mainRoot)
-
-	if result != (Result{}) {
-		t.Fatalf("Run = %+v, want an empty result", result)
-	}
-	for _, name := range []string{"starts", "workspaces"} {
-		if exists(filepath.Join(cacheDir, name)) {
-			t.Fatalf("%s exists after Run on the main worktree", name)
-		}
-	}
-}
-
-func TestRunSkipsMainWithoutCache(t *testing.T) {
-	_, linkedRoot := newWorktrees(t)
-
-	result, cacheDir := run(t, linkedRoot)
-
-	if result != (Result{}) {
-		t.Fatalf("Run = %+v, want an empty result", result)
-	}
-	if exists(filepath.Join(cacheDir, "library-sources")) {
-		t.Fatal("library-sources exists with no main cache")
-	}
-}
-
-func TestRunSkipsFolderOutsideGit(t *testing.T) {
-	t.Setenv("KOTLIN_LSP_CACHE", tempDir(t))
-
-	result, _ := run(t, tempDir(t))
-
-	if result != (Result{}) {
-		t.Fatalf("Run = %+v, want an empty result", result)
-	}
-}
-
-func TestRunCopiesCacheOnlyWithoutIndexLine(t *testing.T) {
-	mainRoot, linkedRoot := newWorktrees(t)
-	fillMainCache(t, mainRoot)
-	writeFile(t, filepath.Join(root.CacheDir(mainRoot), "server.log"), "INFO - no index line\n")
-
-	result, cacheDir := run(t, linkedRoot)
-
-	if result != (Result{CacheComplete: true}) {
-		t.Fatalf("Run = %+v, want a complete cache and no index", result)
-	}
-	if exists(filepath.Join(cacheDir, "starts")) {
-		t.Fatal("the server started with no main index")
-	}
-}
-
-func TestRunCopiesCacheOnlyWithoutIndexFolder(t *testing.T) {
+func TestCloneIndexStartsNoServerWithoutMainIndex(t *testing.T) {
 	mainRoot, linkedRoot := newWorktrees(t)
 	if err := os.RemoveAll(fillMainCache(t, mainRoot)); err != nil {
 		t.Fatal(err)
 	}
 
-	result, cacheDir := run(t, linkedRoot)
+	clonedIndex := cloneIndexOf(t, linkedRoot)
 
-	if result != (Result{CacheComplete: true}) {
-		t.Fatalf("Run = %+v, want a complete cache and no index", result)
-	}
-	if exists(filepath.Join(cacheDir, "starts")) {
-		t.Fatal("the server started with no main index")
+	if clonedIndex != "" || exists(root.ServerDir(linkedRoot)) {
+		t.Fatalf("CloneIndex = %q, server folder exists: %v, want no index and no server", clonedIndex, exists(root.ServerDir(linkedRoot)))
 	}
 }
 
-func TestRunUsesSameSubfolderOfMainWorktree(t *testing.T) {
+func TestMainCacheUsesSameSubfolderOfMainWorktree(t *testing.T) {
 	mainRoot, linkedRoot := newWorktrees(t)
 	mainAndroid := filepath.Join(mainRoot, "android")
 	linkedAndroid := filepath.Join(linkedRoot, "android")

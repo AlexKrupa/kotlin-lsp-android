@@ -1,5 +1,5 @@
 // Package seed copies the caches of the main worktree into the caches of a new linked worktree, so
-// that the first server start of the new worktree needs no Gradle run and no new index.
+// that the first import of the new worktree needs no Gradle run and no new index.
 package seed
 
 import (
@@ -11,21 +11,12 @@ import (
 	"path/filepath"
 	"strings"
 
-	"github.com/AlexKrupa/kotlin-lsp-android/internal/lsp"
 	"github.com/AlexKrupa/kotlin-lsp-android/internal/root"
 	"github.com/AlexKrupa/kotlin-lsp-android/internal/server"
 	"github.com/AlexKrupa/kotlin-lsp-android/internal/sources"
 )
 
-type Result struct {
-	// CacheComplete is true if the cache folder of the root has a workspace.json, so that the
-	// caller skips the Gradle run.
-	CacheComplete bool
-	// ClonedIndex is the index folder that Run filled with a clone, or "" if Run cloned no index.
-	ClonedIndex string
-}
-
-// Run copies library-sources after these items, because its workspace.json marks a complete cache.
+// CopyCache copies library-sources after these items, because its workspace.json marks a complete cache.
 var sharedItems = []string{"variants.json", "variant", "r-jars", "missing-sources.json"}
 
 // The files of library-sources with absolute paths of the root and of the cache folder.
@@ -37,22 +28,18 @@ func MainCache(rootPath string) (string, bool) {
 	return mainCache, found
 }
 
-// Run copies the caches of the main worktree into the caches of rootPath. A failure is no error
-// for the caller: the server then starts as with no main worktree.
-func Run(rootPath, cacheDir string, env []string) Result {
+// CopyCache copies the cache folder of the main worktree into cacheDir, the cache folder of rootPath.
+// It returns false if there is no copy. The worktree then starts as with no main worktree.
+func CopyCache(rootPath, cacheDir string) bool {
 	mainRoot, mainCache, found := findMain(rootPath)
 	if !found {
-		return Result{}
+		return false
 	}
 	if err := copyCache(mainRoot, mainCache, rootPath, cacheDir); err != nil {
 		logError(err)
-		return Result{}
+		return false
 	}
-	clonedIndex, err := cloneIndex(mainCache, rootPath, cacheDir, env)
-	if err != nil {
-		logError(err)
-	}
-	return Result{CacheComplete: true, ClonedIndex: clonedIndex}
+	return true
 }
 
 // findMain returns the same subfolder of the main worktree as rootPath, if it is a different
@@ -85,6 +72,10 @@ func copyCache(mainRoot, mainCache, rootPath, cacheDir string) error {
 		return fmt.Errorf("create cache folder %s: %w", cacheDir, err)
 	}
 	for _, name := range sharedItems {
+		// An older binary had one path for the jars of all variants.
+		if name == "r-jars" && server.IsLegacy(mainCache) {
+			continue
+		}
 		source := filepath.Join(mainCache, name)
 		if _, err := os.Stat(source); errors.Is(err, fs.ErrNotExist) {
 			continue
@@ -134,40 +125,6 @@ func replacePaths(path, mainRoot, mainCache, rootPath, cacheDir string) error {
 		return fmt.Errorf("write %s: %w", path, err)
 	}
 	return nil
-}
-
-// cloneIndex learns the index folder of rootPath from a short server start, because the folder
-// name has no known formula.
-func cloneIndex(mainCache, rootPath, cacheDir string, env []string) (string, error) {
-	mainIndex, found := server.LoggedIndexDir(mainCache)
-	if !found {
-		return "", nil
-	}
-	if _, err := os.Stat(mainIndex); err != nil {
-		return "", nil
-	}
-	initialize, err := lsp.InitializeRequest(1, rootPath, sources.Projects(rootPath, cacheDir))
-	if err != nil {
-		return "", err
-	}
-	indexDir, err := server.IndexDir(rootPath, cacheDir, env, initialize)
-	if err != nil {
-		return "", err
-	}
-	if indexDir == mainIndex {
-		return "", fmt.Errorf("%s has the index folder %s of the main worktree", rootPath, mainIndex)
-	}
-	if err := clone(mainIndex, indexDir); err != nil {
-		// A part of a database can fail at its open after the server listens.
-		return "", errors.Join(err, os.RemoveAll(indexDir))
-	}
-	locks, _ := filepath.Glob(filepath.Join(indexDir, "index", "kotlin-server", "rocks", "*", "LOCK"))
-	for _, lock := range locks {
-		if err := os.Remove(lock); err != nil {
-			return indexDir, fmt.Errorf("remove the lock of the index clone: %w", err)
-		}
-	}
-	return indexDir, nil
 }
 
 // clone replaces target with an APFS clone of source, which takes no space and little time.

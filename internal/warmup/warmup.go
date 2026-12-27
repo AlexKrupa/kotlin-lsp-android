@@ -40,8 +40,8 @@ func Lock() (*os.File, error) {
 	return lockfile.Lock(filepath.Join(cacheRoot, "warmup.lock"), syscall.LOCK_EX)
 }
 
-// Run calls check at the initialize response, before the initialized notification.
-func Run(conn net.Conn, root string, projects []lsp.Project, timeout time.Duration, check func() error) error {
+// Run calls check with the initialize response, before the initialized notification.
+func Run(conn net.Conn, root string, projects []lsp.Project, timeout time.Duration, check func(response []byte) error) error {
 	defer conn.Close()
 	if err := conn.SetDeadline(time.Now().Add(timeout)); err != nil {
 		return fmt.Errorf("set deadline for the warm-up of %s: %w", root, err)
@@ -68,7 +68,7 @@ func Run(conn net.Conn, root string, projects []lsp.Project, timeout time.Durati
 		case message.Method == readyMethod:
 			return nil
 		case message.Method == "" && string(message.ID) == fmt.Sprint(initializeID):
-			if err := check(); err != nil {
+			if err := check(body); err != nil {
 				return err
 			}
 			err = send(conn, map[string]any{"jsonrpc": "2.0", "method": "initialized", "params": map[string]any{}})

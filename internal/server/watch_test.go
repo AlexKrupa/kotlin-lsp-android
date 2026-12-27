@@ -19,9 +19,13 @@ func shortWatch(t *testing.T) {
 
 const testIdleStop = 200 * time.Millisecond
 
-func watch(cacheDir string, idleStop time.Duration) chan error {
+// watch starts Watch for the server of rootPath with another idle stop than the server start.
+func watch(t *testing.T, rootPath string, idleStop time.Duration) chan error {
+	t.Helper()
+	serverDir := root.ServerDir(rootPath)
+	writeFile(t, filepath.Join(serverDir, "idle-stop"), idleStop.String())
 	done := make(chan error, 1)
-	go func() { done <- Watch(cacheDir, idleStop) }()
+	go func() { done <- Watch(serverDir) }()
 	return done
 }
 
@@ -37,8 +41,8 @@ func waitDone(t *testing.T, done chan error, timeout time.Duration) {
 	}
 }
 
-func serverRuns(cacheDir string) bool {
-	conn, err := connect(cacheDir)
+func serverRuns(rootPath string) bool {
+	conn, err := connect(root.ServerDir(rootPath))
 	if err != nil {
 		return false
 	}
@@ -48,96 +52,85 @@ func serverRuns(cacheDir string) bool {
 
 func TestWatchStopsServerWithNoClient(t *testing.T) {
 	shortWatch(t)
-	cacheDir := newCacheDir(t)
-	ensure(t, cacheDir).Close()
+	rootPath := newRoot(t)
+	connectClient(t, rootPath).Close()
 
-	waitDone(t, watch(cacheDir, testIdleStop), 5*time.Second)
+	waitDone(t, watch(t, rootPath, testIdleStop), 5*time.Second)
 
-	if serverRuns(cacheDir) {
+	if serverRuns(rootPath) {
 		t.Fatal("server runs after the idle timeout")
 	}
 }
 
-func TestWatchStopsServerAndRemovesCacheOfRemovedRoot(t *testing.T) {
+func TestWatchStopsServerAndRemovesFoldersOfRemovedRoot(t *testing.T) {
 	shortWatch(t)
-	rootPath := filepath.Join(t.TempDir(), "root")
-	if err := os.Mkdir(rootPath, 0o755); err != nil {
+	rootPath := newRoot(t)
+	client := connectClient(t, rootPath)
+	if err := initialize(t, client, rootPath); err != nil {
 		t.Fatal(err)
 	}
-	cacheDir := filepath.Join(newCacheDir(t), filepath.Base(root.CacheDir(rootPath)))
-	conn, err := Ensure(rootPath, cacheDir, os.Environ(), func() {})
-	if err != nil {
-		t.Fatalf("Ensure returned error: %v", err)
-	}
-	t.Cleanup(func() { _ = Stop(cacheDir) })
-	conn.Close()
-	done := watch(cacheDir, time.Hour)
+	client.Close()
+	done := watch(t, rootPath, time.Hour)
 
 	if err := os.Remove(rootPath); err != nil {
 		t.Fatal(err)
 	}
 
 	waitDone(t, done, 5*time.Second)
-	if serverRuns(cacheDir) || exists(cacheDir) {
-		t.Fatalf("server runs: %v, cache folder exists: %v, want neither", serverRuns(cacheDir), exists(cacheDir))
+	for _, dir := range []string{root.CacheDir(rootPath), root.ServerDir(rootPath)} {
+		if exists(dir) {
+			t.Errorf("%s exists after the removal of its root", dir)
+		}
 	}
 }
 
 func TestWatchKeepsServerOfRemovedRootWhileClientIsConnected(t *testing.T) {
 	shortWatch(t)
-	rootPath := filepath.Join(t.TempDir(), "root")
-	if err := os.Mkdir(rootPath, 0o755); err != nil {
-		t.Fatal(err)
-	}
-	cacheDir := newCacheDir(t)
-	conn, err := Ensure(rootPath, cacheDir, os.Environ(), func() {})
-	if err != nil {
-		t.Fatalf("Ensure returned error: %v", err)
-	}
-	t.Cleanup(func() { conn.Close() })
-	done := watch(cacheDir, time.Hour)
+	rootPath := newRoot(t)
+	client := connectClient(t, rootPath)
+	done := watch(t, rootPath, time.Hour)
 
 	if err := os.Remove(rootPath); err != nil {
 		t.Fatal(err)
 	}
 	time.Sleep(5 * watchInterval)
 
-	if !serverRuns(cacheDir) {
+	if !serverRuns(rootPath) {
 		t.Fatal("server stopped while a client was connected")
 	}
-	conn.Close()
+	client.Close()
 	waitDone(t, done, 5*time.Second)
 }
 
 func TestWatchKeepsServerWhileClientIsConnected(t *testing.T) {
 	shortWatch(t)
-	cacheDir := newCacheDir(t)
-	conn := ensure(t, cacheDir)
+	rootPath := newRoot(t)
+	client := connectClient(t, rootPath)
 
-	done := watch(cacheDir, testIdleStop)
+	done := watch(t, rootPath, testIdleStop)
 	time.Sleep(3 * testIdleStop)
 
-	if !serverRuns(cacheDir) {
+	if !serverRuns(rootPath) {
 		t.Fatal("server stopped while a client was connected")
 	}
-	conn.Close()
+	client.Close()
 	waitDone(t, done, 5*time.Second)
-	if serverRuns(cacheDir) {
+	if serverRuns(rootPath) {
 		t.Fatal("server runs after the last client disconnected and the idle timeout")
 	}
 }
 
 func TestWatchCountsIdleTimeFromLastClient(t *testing.T) {
 	shortWatch(t)
-	cacheDir := newCacheDir(t)
-	conn := ensure(t, cacheDir)
-	done := watch(cacheDir, testIdleStop)
+	rootPath := newRoot(t)
+	client := connectClient(t, rootPath)
+	done := watch(t, rootPath, testIdleStop)
 	time.Sleep(3 * testIdleStop)
 
-	conn.Close()
+	client.Close()
 	time.Sleep(testIdleStop / 2)
 
-	if !serverRuns(cacheDir) {
+	if !serverRuns(rootPath) {
 		t.Fatal("server stopped before the idle timeout after the last client")
 	}
 	waitDone(t, done, 5*time.Second)
@@ -145,26 +138,26 @@ func TestWatchCountsIdleTimeFromLastClient(t *testing.T) {
 
 func TestWatchExitsWhenAnotherWatcherRuns(t *testing.T) {
 	shortWatch(t)
-	cacheDir := newCacheDir(t)
-	conn := ensure(t, cacheDir)
-	first := watch(cacheDir, testIdleStop)
+	rootPath := newRoot(t)
+	client := connectClient(t, rootPath)
+	first := watch(t, rootPath, testIdleStop)
 
 	time.Sleep(5 * watchInterval)
-	waitDone(t, watch(cacheDir, testIdleStop), time.Second)
+	waitDone(t, watch(t, rootPath, testIdleStop), time.Second)
 
-	conn.Close()
+	client.Close()
 	waitDone(t, first, 5*time.Second)
 }
 
 func TestWatchRestoresDeletedInitScript(t *testing.T) {
 	shortWatch(t)
-	cacheDir := newCacheDir(t)
-	conn := ensure(t, cacheDir)
-	scriptPath, err := initscript.Write(cacheDir)
+	rootPath := newRoot(t)
+	client := connectClient(t, rootPath)
+	scriptPath, err := initscript.Write(root.ServerDir(rootPath))
 	if err != nil {
 		t.Fatal(err)
 	}
-	done := watch(cacheDir, time.Hour)
+	done := watch(t, rootPath, time.Hour)
 
 	if err := os.Remove(scriptPath); err != nil {
 		t.Fatal(err)
@@ -174,54 +167,56 @@ func TestWatchRestoresDeletedInitScript(t *testing.T) {
 	if _, err := os.Stat(scriptPath); err != nil {
 		t.Fatalf("init script after the deletion: %v", err)
 	}
-	conn.Close()
-	if err := Stop(cacheDir); err != nil {
-		t.Fatalf("Stop returned error: %v", err)
+	client.Close()
+	if err := stop(root.ServerDir(rootPath)); err != nil {
+		t.Fatalf("stop returned error: %v", err)
 	}
 	waitDone(t, done, 5*time.Second)
 }
 
 func TestWatchExitsWhenServerStops(t *testing.T) {
 	shortWatch(t)
-	cacheDir := newCacheDir(t)
-	ensure(t, cacheDir).Close()
-	done := watch(cacheDir, time.Hour)
+	rootPath := newRoot(t)
+	connectClient(t, rootPath).Close()
+	done := watch(t, rootPath, time.Hour)
 
-	if err := Stop(cacheDir); err != nil {
-		t.Fatalf("Stop returned error: %v", err)
+	if err := stop(root.ServerDir(rootPath)); err != nil {
+		t.Fatalf("stop returned error: %v", err)
 	}
 
 	waitDone(t, done, 5*time.Second)
 }
 
-func TestEnsureStartsNewServerAfterIdleStop(t *testing.T) {
+func TestConnectStartsNewServerAfterIdleStop(t *testing.T) {
 	shortWatch(t)
-	cacheDir := newCacheDir(t)
-	ensure(t, cacheDir).Close()
-	firstPid := readFile(t, filepath.Join(cacheDir, "pid"))
-	waitDone(t, watch(cacheDir, testIdleStop), 5*time.Second)
+	rootPath := newRoot(t)
+	connectClient(t, rootPath).Close()
+	firstPid := readFile(t, filepath.Join(root.ServerDir(rootPath), "pid"))
+	waitDone(t, watch(t, rootPath, testIdleStop), 5*time.Second)
 
-	ensure(t, cacheDir)
+	connectClient(t, rootPath)
 
-	if secondPid := readFile(t, filepath.Join(cacheDir, "pid")); secondPid == firstPid {
+	if secondPid := readFile(t, filepath.Join(root.ServerDir(rootPath), "pid")); secondPid == firstPid {
 		t.Fatalf("pid = %s after the idle stop, want a new server", secondPid)
 	}
 }
 
 func TestWatchRemovesStaleCache(t *testing.T) {
 	shortWatch(t)
-	cacheDir := newCacheDir(t)
+	rootPath := newRoot(t)
+	connectClient(t, rootPath).Close()
 	base := t.TempDir()
-	staleDir, _ := staleFolder(t, filepath.Dir(cacheDir), filepath.Join(base, "gone"), filepath.Join(base, "workspaces"))
+	staleDir, _ := staleFolder(t, root.CacheRoot(), filepath.Join(base, "gone"), filepath.Join(base, "workspaces"))
 
-	done := watch(cacheDir, time.Hour)
-	deadline := time.Now().Add(5 * time.Second)
-	for exists(staleDir) && time.Now().Before(deadline) {
-		time.Sleep(10 * time.Millisecond)
+	done := watch(t, rootPath, time.Hour)
+
+	for deadline := time.Now().Add(5 * time.Second); exists(staleDir); time.Sleep(10 * time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Fatal("stale cache folder exists after the watch start")
+		}
 	}
-
-	if exists(staleDir) {
-		t.Fatal("stale cache folder exists after the watch start")
+	if err := stop(root.ServerDir(rootPath)); err != nil {
+		t.Fatal(err)
 	}
 	waitDone(t, done, 5*time.Second)
 }

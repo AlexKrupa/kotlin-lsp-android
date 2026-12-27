@@ -6,12 +6,11 @@ package main
 import (
 	"errors"
 	"fmt"
-	"net"
 	"os"
 	"path/filepath"
+	"strings"
 	"time"
 
-	initscript "github.com/AlexKrupa/kotlin-lsp-android/gradle"
 	"github.com/AlexKrupa/kotlin-lsp-android/internal/download"
 	"github.com/AlexKrupa/kotlin-lsp-android/internal/lsp"
 	"github.com/AlexKrupa/kotlin-lsp-android/internal/properties"
@@ -48,12 +47,8 @@ func run() error {
 	if len(os.Args) == 3 && os.Args[1] == "download" {
 		return download.Run(os.Args[2])
 	}
-	if len(os.Args) == 4 && os.Args[1] == "watch" {
-		idleStop, err := time.ParseDuration(os.Args[3])
-		if err != nil {
-			return fmt.Errorf("watch idle stop: %w", err)
-		}
-		return server.Watch(os.Args[2], idleStop)
+	if len(os.Args) == 3 && os.Args[1] == "watch" {
+		return server.Watch(os.Args[2])
 	}
 	if len(os.Args) == 2 && os.Args[1] == "restart" {
 		return runRestart()
@@ -63,7 +58,7 @@ func run() error {
 		if err != nil {
 			return err
 		}
-		return runVariant(rootPath, root.CacheDir(rootPath), os.Args[2:])
+		return runVariant(rootPath, os.Args[2:])
 	}
 	if len(os.Args) == 2 && os.Args[1] == "script-model" {
 		rootPath, err := findRoot()
@@ -79,7 +74,7 @@ func run() error {
 	if err != nil {
 		return err
 	}
-	conn, projects, err := startServer(rootPath)
+	client, projects, err := connect(rootPath)
 	if err != nil {
 		// Without this message, an LSP client shows only the exit code.
 		if writeErr := lsp.WriteErrorMessage(os.Stdout, fmt.Sprintf("kotlin-lsp-android: %v", err)); writeErr != nil {
@@ -87,17 +82,16 @@ func run() error {
 		}
 		return err
 	}
-	cacheDir := root.CacheDir(rootPath)
 	failures := make(chan struct{}, 1)
-	go reimport.Run(rootPath, sources.WorkspaceFile(cacheDir), failures)
-	return proxy.Run(os.Stdin, os.Stdout, conn, rootPath, projects, failures, func() error { return server.CheckWatcher(cacheDir) })
+	go reimport.Run(rootPath, sources.WorkspaceFile(root.CacheDir(rootPath)), failures)
+	return proxy.Run(os.Stdin, os.Stdout, client, rootPath, projects, failures, client.Initialized)
 }
 
 // The clients start the new servers.
 func runRestart() error {
 	stoppedRoots, err := server.StopAll(root.CacheRoot())
-	for _, rootPath := range stoppedRoots {
-		fmt.Printf("stopped the server of %s\n", rootPath)
+	for _, roots := range stoppedRoots {
+		fmt.Printf("stopped the server of %s\n", strings.Join(roots, ", "))
 	}
 	if len(stoppedRoots) == 0 && err == nil {
 		fmt.Println("no server runs")
@@ -121,7 +115,7 @@ func runWarmup() error {
 		return err
 	}
 	cacheDir := root.CacheDir(rootPath)
-	if server.Runs(cacheDir) {
+	if server.Opened(cacheDir) {
 		return nil
 	}
 	if _, err := os.Stat(cacheDir); err != nil {
@@ -135,63 +129,73 @@ func runWarmup() error {
 	}
 	defer lock.Close()
 	// A client can start the server during the wait for the lock.
-	if server.Runs(cacheDir) {
+	if server.Opened(cacheDir) {
 		return nil
 	}
-	conn, projects, err := startServer(rootPath)
+	client, projects, err := connect(rootPath)
 	if err != nil {
 		return err
 	}
-	return warmup.Run(conn, rootPath, projects, warmupReadyTimeout, func() error { return server.CheckWatcher(cacheDir) })
+	return warmup.Run(client, rootPath, projects, warmupReadyTimeout, client.Initialized)
 }
 
-func startServer(rootPath string) (net.Conn, []lsp.Project, error) {
-	cacheDir := root.CacheDir(rootPath)
-	scriptPath, err := initscript.Write(cacheDir)
-	if err != nil {
-		return nil, nil, err
-	}
+// connect returns a client of the server and the projects for its initialize request.
+func connect(rootPath string) (*server.Client, []lsp.Project, error) {
 	read, err := properties.Read(rootPath)
 	if err != nil {
 		return nil, nil, err
 	}
-	env := server.Env(cacheDir, scriptPath, read)
-	var seeded seed.Result
-	prepare := func() {
-		if !sources.Exists(cacheDir) {
-			seeded = seed.Run(rootPath, cacheDir, env)
-		}
-		// If this run fails, the server starts without library sources.
-		if err := sources.PrepareMissing(rootPath, cacheDir, scriptPath, env); err != nil {
-			fmt.Fprintf(os.Stderr, "kotlin-lsp-android: library sources: %v\n", err)
-		}
+	worktree, err := server.OpenWorktree(rootPath)
+	if err != nil {
+		return nil, nil, err
 	}
-	conn, err := server.Ensure(rootPath, cacheDir, env, prepare)
-	if err != nil && seeded.ClonedIndex != "" {
+	defer worktree.Close()
+	cacheDir := worktree.CacheDir
+	clonedIndex := ""
+	if !server.Opened(cacheDir) {
+		clonedIndex = prepare(worktree, read)
+	}
+	client, err := worktree.Connect(read)
+	if err != nil && clonedIndex != "" {
 		// A clone of a database in the middle of a compaction can miss a file, and then the server
 		// exits at the open.
 		fmt.Fprintf(os.Stderr, "kotlin-lsp-android: seed: start failed with the cloned index, starting with an empty index: %v\n", err)
-		if removeErr := os.RemoveAll(seeded.ClonedIndex); removeErr != nil {
+		if removeErr := os.RemoveAll(clonedIndex); removeErr != nil {
 			return nil, nil, errors.Join(err, removeErr)
 		}
-		conn, err = server.Ensure(rootPath, cacheDir, env, prepare)
+		client, err = worktree.Connect(read)
 	}
 	if err != nil {
 		return nil, nil, err
 	}
-	if err := server.StartWatch(cacheDir, read.IdleStop); err != nil {
+	if err := client.StartWatch(); err != nil {
 		fmt.Fprintf(os.Stderr, "kotlin-lsp-android: idle stop: %v\n", err)
 	}
 	if err := download.Start(cacheDir); err != nil {
 		fmt.Fprintf(os.Stderr, "kotlin-lsp-android: download sources: %v\n", err)
 	}
-	return conn, sources.Projects(rootPath, cacheDir), nil
+	// Under the lock of the worktree: a later variant has no R jars yet.
+	return client, sources.Projects(rootPath, cacheDir, read.JavaHome), nil
 }
 
-func runVariant(rootPath, cacheDir string, args []string) error {
+// prepare makes the files that the first import of the worktree reads. It returns the index folder
+// that it filled with a clone, or "".
+func prepare(worktree *server.Worktree, read properties.Properties) (clonedIndex string) {
+	copied := !sources.Exists(worktree.CacheDir) && seed.CopyCache(worktree.Root, worktree.CacheDir)
+	// If this run fails, the server starts without library sources.
+	if err := sources.PrepareMissing(worktree.Root, worktree.CacheDir, read.JavaHome); err != nil {
+		fmt.Fprintf(os.Stderr, "kotlin-lsp-android: library sources: %v\n", err)
+	}
+	if !copied {
+		return ""
+	}
+	return seed.CloneIndex(worktree, read)
+}
+
+func runVariant(rootPath string, args []string) error {
 	switch {
 	case len(args) == 1 && args[0] == "list":
-		names, err := variant.List(cacheDir)
+		names, err := variant.List(root.CacheDir(rootPath))
 		if err != nil {
 			return err
 		}
@@ -200,7 +204,7 @@ func runVariant(rootPath, cacheDir string, args []string) error {
 		}
 		return nil
 	case len(args) == 2 && args[0] == "set":
-		return variant.Set(rootPath, cacheDir, args[1])
+		return variant.Set(rootPath, args[1])
 	default:
 		return fmt.Errorf("usage: %s variant list | variant set <name>", filepath.Base(os.Args[0]))
 	}

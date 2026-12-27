@@ -14,27 +14,12 @@ import (
 	"time"
 
 	"github.com/AlexKrupa/kotlin-lsp-android/internal/lockfile"
+	"github.com/AlexKrupa/kotlin-lsp-android/internal/root"
 )
 
-// ensureIn starts the server of a root whose cache folder is in cacheRoot.
-func ensureIn(t *testing.T, cacheRoot, name string) (rootPath, cacheDir string) {
+func watchRuns(t *testing.T, serverDir string) bool {
 	t.Helper()
-	rootPath = t.TempDir()
-	cacheDir = filepath.Join(cacheRoot, name)
-	conn, err := Ensure(rootPath, cacheDir, os.Environ(), func() {})
-	if err != nil {
-		t.Fatalf("Ensure returned error: %v", err)
-	}
-	t.Cleanup(func() {
-		conn.Close()
-		_ = Stop(cacheDir)
-	})
-	return rootPath, cacheDir
-}
-
-func watchRuns(t *testing.T, cacheDir string) bool {
-	t.Helper()
-	lock, err := lockfile.Lock(filepath.Join(cacheDir, "watch.lock"), syscall.LOCK_EX|syscall.LOCK_NB)
+	lock, err := lockfile.Lock(filepath.Join(serverDir, "watch.lock"), syscall.LOCK_EX|syscall.LOCK_NB)
 	if errors.Is(err, syscall.EWOULDBLOCK) {
 		return true
 	}
@@ -45,13 +30,12 @@ func watchRuns(t *testing.T, cacheDir string) bool {
 	return false
 }
 
-func startWatch(t *testing.T, cacheDir string) {
+func startWatchProcess(t *testing.T, client *Client) {
 	t.Helper()
-	if err := StartWatch(cacheDir, time.Hour); err != nil {
+	if err := client.StartWatch(); err != nil {
 		t.Fatalf("StartWatch returned error: %v", err)
 	}
-	t.Cleanup(func() { _ = stopWatch(cacheDir) })
-	for deadline := time.Now().Add(5 * time.Second); runningPID(cacheDir, watchLockName) == 0; time.Sleep(10 * time.Millisecond) {
+	for deadline := time.Now().Add(5 * time.Second); runningPID(client.serverDir, watchLockName) == 0; time.Sleep(10 * time.Millisecond) {
 		if time.Now().After(deadline) {
 			t.Fatal("the watch process does not run")
 		}
@@ -59,63 +43,55 @@ func startWatch(t *testing.T, cacheDir string) {
 }
 
 func TestStopAllStopsServersAndWatchProcesses(t *testing.T) {
-	cacheRoot := t.TempDir()
-	firstRoot, firstCache := ensureIn(t, cacheRoot, "first")
-	secondRoot, secondCache := ensureIn(t, cacheRoot, "second")
-	startWatch(t, firstCache)
-	startWatch(t, secondCache)
+	firstRoot := newRoot(t)
+	secondRoot := t.TempDir()
+	startWatchProcess(t, connectClient(t, firstRoot))
+	startWatchProcess(t, connectClient(t, secondRoot))
 
-	stopped, err := StopAll(cacheRoot)
+	stopped, err := StopAll(root.CacheRoot())
 
 	if err != nil {
 		t.Fatalf("StopAll returned error: %v", err)
 	}
-	if want := []string{firstRoot, secondRoot}; !slices.Equal(stopped, want) {
-		t.Errorf("StopAll stopped %v, want %v", stopped, want)
+	got := slices.Sorted(slices.Values(slices.Concat(stopped...)))
+	if want := []string{firstRoot, secondRoot}; len(stopped) != 2 || !slices.Equal(got, want) {
+		t.Errorf("StopAll stopped %v, want two servers with the roots %v", stopped, want)
 	}
-	for _, cacheDir := range []string{firstCache, secondCache} {
-		if Runs(cacheDir) || watchRuns(t, cacheDir) {
-			t.Errorf("%s: server runs: %v, watch process runs: %v, want neither", cacheDir, Runs(cacheDir), watchRuns(t, cacheDir))
+	for _, rootPath := range []string{firstRoot, secondRoot} {
+		if serverDir := root.ServerDir(rootPath); runs(serverDir) || watchRuns(t, serverDir) {
+			t.Errorf("%s: server runs: %v, watch process runs: %v, want neither", rootPath, runs(serverDir), watchRuns(t, serverDir))
 		}
 	}
 }
 
 func TestStopAllClosesClientsAndNextClientStartsNewServer(t *testing.T) {
-	cacheRoot := t.TempDir()
-	rootPath, cacheDir := ensureIn(t, cacheRoot, "root")
-	client, err := Ensure(rootPath, cacheDir, os.Environ(), func() {})
-	if err != nil {
-		t.Fatalf("Ensure returned error: %v", err)
-	}
-	defer client.Close()
-	oldPID := readFile(t, filepath.Join(cacheDir, "pid"))
+	rootPath := newRoot(t)
+	client := connectClient(t, rootPath)
+	pidPath := filepath.Join(root.ServerDir(rootPath), "pid")
+	oldPID := readFile(t, pidPath)
 
-	if _, err := StopAll(cacheRoot); err != nil {
+	if _, err := StopAll(root.CacheRoot()); err != nil {
 		t.Fatalf("StopAll returned error: %v", err)
 	}
 
+	if Opened(root.CacheDir(rootPath)) {
+		t.Error("Opened = true after the stop")
+	}
 	if err := client.SetReadDeadline(time.Now().Add(5 * time.Second)); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := client.Read(make([]byte, 1)); !errors.Is(err, io.EOF) && !errors.Is(err, syscall.ECONNRESET) {
 		t.Errorf("read of the old client returned %v, want a closed connection", err)
 	}
-	next, err := Ensure(rootPath, cacheDir, os.Environ(), func() {})
-	if err != nil {
-		t.Fatalf("Ensure returned error: %v", err)
-	}
-	defer next.Close()
-	if newPID := readFile(t, filepath.Join(cacheDir, "pid")); newPID == oldPID {
+	connectClient(t, rootPath)
+	if newPID := readFile(t, pidPath); newPID == oldPID {
 		t.Errorf("the next client uses the old server %s", oldPID)
 	}
 }
 
 func TestStopAllKeepsProcessOfStalePID(t *testing.T) {
 	cacheRoot := t.TempDir()
-	cacheDir := filepath.Join(cacheRoot, "0123456789ab")
-	if err := os.Mkdir(cacheDir, 0o755); err != nil {
-		t.Fatal(err)
-	}
+	serverDir := filepath.Join(cacheRoot, "servers", "0123456789ab")
 	// Another process can get the port of the old server.
 	listener, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
@@ -131,13 +107,11 @@ func TestStopAllKeepsProcessOfStalePID(t *testing.T) {
 	go func() { exited <- other.Wait() }()
 	defer func() { _ = other.Process.Kill() }()
 	pid := strconv.Itoa(other.Process.Pid)
-	for name, content := range map[string]string{"root": "/root", "port": port, "pid": pid, "watch.lock": pid} {
-		if err := os.WriteFile(filepath.Join(cacheDir, name), []byte(content), 0o644); err != nil {
-			t.Fatal(err)
-		}
+	for name, content := range map[string]string{"port": port, "pid": pid, "watch.lock": pid} {
+		writeFile(t, filepath.Join(serverDir, name), content)
 	}
 	// A watch process holds the lock before it writes its ID.
-	lock, err := lockWatch(cacheDir, syscall.LOCK_EX)
+	lock, err := lockWatch(serverDir, syscall.LOCK_EX)
 	if err != nil {
 		t.Fatal(err)
 	}

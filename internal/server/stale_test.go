@@ -3,16 +3,14 @@ package server
 import (
 	"os"
 	"path/filepath"
-	"strconv"
 	"syscall"
 	"testing"
-	"time"
 
 	"github.com/AlexKrupa/kotlin-lsp-android/internal/root"
 )
 
-// staleFolder makes a cache folder of rootPath whose server log names an index folder in
-// indexParent. It returns the cache folder and the index folder.
+// staleFolder makes a cache folder of rootPath with a record of an index folder in indexParent. It
+// returns the cache folder and the index folder.
 func staleFolder(t *testing.T, cacheRoot, rootPath, indexParent string) (cacheDir, indexDir string) {
 	t.Helper()
 	cacheDir = filepath.Join(cacheRoot, filepath.Base(root.CacheDir(rootPath)))
@@ -20,11 +18,8 @@ func staleFolder(t *testing.T, cacheRoot, rootPath, indexParent string) (cacheDi
 	if err := os.MkdirAll(filepath.Join(indexDir, "index", "kotlin-server"), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.MkdirAll(cacheDir, 0o755); err != nil {
-		t.Fatal(err)
-	}
-	writeLog(t, cacheDir, "root", rootPath)
-	writeLog(t, cacheDir, "server.log", "INFO - #c.i.l.s.w.LsWorkspaceKt - Index directory: "+indexDir+"/index/kotlin-server\n")
+	writeFile(t, filepath.Join(cacheDir, "root"), rootPath)
+	writeFile(t, filepath.Join(cacheDir, "index"), indexDir)
 	return cacheDir, indexDir
 }
 
@@ -67,16 +62,22 @@ func TestRemoveStaleKeepsRootWithMissingParent(t *testing.T) {
 	}
 }
 
-func TestRemoveStaleKeepsRunningServer(t *testing.T) {
-	base := t.TempDir()
-	cacheRoot := filepath.Join(base, "cache")
-	cacheDir, _ := staleFolder(t, cacheRoot, filepath.Join(base, "gone"), filepath.Join(base, "workspaces"))
-	writeLog(t, cacheDir, "pid", strconv.Itoa(os.Getpid()))
+func TestRemoveStaleKeepsFolderWithRunningServer(t *testing.T) {
+	rootPath := newRoot(t)
+	client := connectClient(t, rootPath)
+	if err := initialize(t, client, rootPath); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(rootPath); err != nil {
+		t.Fatal(err)
+	}
 
-	removeStale(cacheRoot, filepath.Join(base, "workspaces"))
+	removeStale(root.CacheRoot(), "")
 
-	if !exists(cacheDir) {
-		t.Fatal("cache folder of a running server is removed")
+	for _, dir := range []string{root.CacheDir(rootPath), root.ServerDir(rootPath)} {
+		if !exists(dir) {
+			t.Errorf("%s of a running server is removed", dir)
+		}
 	}
 }
 
@@ -85,7 +86,7 @@ func TestRemoveStaleKeepsLockedFolder(t *testing.T) {
 	base := t.TempDir()
 	cacheRoot := filepath.Join(base, "cache")
 	cacheDir, _ := staleFolder(t, cacheRoot, filepath.Join(base, "gone"), filepath.Join(base, "workspaces"))
-	lock, err := lockStart(cacheDir)
+	lock, err := lockFolder(cacheDir)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -94,7 +95,7 @@ func TestRemoveStaleKeepsLockedFolder(t *testing.T) {
 	removeStale(cacheRoot, filepath.Join(base, "workspaces"))
 
 	if !exists(cacheDir) {
-		t.Fatal("cache folder with a held start lock is removed")
+		t.Fatal("cache folder with a held lock is removed")
 	}
 }
 
@@ -203,38 +204,17 @@ func TestRemoveStaleKeepsIndexFoldersDuringServerStart(t *testing.T) {
 	}
 }
 
-func TestRemoveStaleKeepsIndexFoldersOfStartingServer(t *testing.T) {
-	base, cacheDir, usedDir, unusedDir := unusedIndexFixture(t)
-	shortIndexFolderTimeout(t)
-	writeLog(t, cacheDir, "pid", strconv.Itoa(os.Getpid()))
-	writeLog(t, cacheDir, "server.log", "")
+func TestRemoveStaleRemovesUnusedServerFolder(t *testing.T) {
+	base, cacheDir, _, _ := unusedIndexFixture(t)
+	servers := filepath.Join(base, "cache", "servers")
+	writeFile(t, filepath.Join(cacheDir, "server"), "0123456789ab 1")
+	writeFile(t, filepath.Join(servers, "0123456789ab", "server.log"), "")
+	writeFile(t, filepath.Join(servers, "ba9876543210", "server.log"), "")
 
-	removeStale(filepath.Join(base, "cache"), filepath.Join(base, "workspaces"))
+	removeStale(filepath.Join(base, "cache"), "")
 
-	if !exists(usedDir) || !exists(unusedDir) {
-		t.Fatalf("used index folder exists: %v, unused index folder exists: %v, want both kept", exists(usedDir), exists(unusedDir))
-	}
-}
-
-func TestRemoveStaleRemovesUnusedIndexFolderAfterServerLogsIndex(t *testing.T) {
-	base, cacheDir, usedDir, unusedDir := unusedIndexFixture(t)
-	shortIndexFolderTimeout(t)
-	indexLine, err := os.ReadFile(filepath.Join(cacheDir, "server.log"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	writeLog(t, cacheDir, "pid", strconv.Itoa(os.Getpid()))
-	writeLog(t, cacheDir, "server.log", "")
-	logged := time.AfterFunc(300*time.Millisecond, func() {
-		if err := os.WriteFile(filepath.Join(cacheDir, "server.log"), indexLine, 0o644); err != nil {
-			t.Error(err)
-		}
-	})
-	defer logged.Stop()
-
-	removeStale(filepath.Join(base, "cache"), filepath.Join(base, "workspaces"))
-
-	if !exists(usedDir) || exists(unusedDir) {
-		t.Fatalf("used index folder exists: %v, unused index folder exists: %v, want only the used one", exists(usedDir), exists(unusedDir))
+	entries, err := os.ReadDir(servers)
+	if err != nil || len(entries) != 1 || entries[0].Name() != "0123456789ab" {
+		t.Fatalf("server folders = %v, %v, want only the one with a worktree", entries, err)
 	}
 }

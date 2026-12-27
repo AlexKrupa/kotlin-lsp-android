@@ -131,10 +131,10 @@ func TestRealServer(t *testing.T) {
 			t.Errorf("language = %q, want java", decompiled.Language)
 		}
 	})
-	t.Run("logs its index folder", func(t *testing.T) {
-		indexDir, found := server.LoggedIndexDir(project.cacheDir)
+	t.Run("gives its index folder", func(t *testing.T) {
+		indexDir, found := server.RecordedIndexDir(project.cacheDir)
 		if !found {
-			t.Fatal("server.log has no index folder")
+			t.Fatal("the cache folder has no record of the index folder")
 		}
 		if _, err := os.Stat(filepath.Join(indexDir, "index", "kotlin-server")); err != nil {
 			t.Error(err)
@@ -144,7 +144,7 @@ func TestRealServer(t *testing.T) {
 		}
 	})
 	t.Run("keeps the Gradle output out of the log", func(t *testing.T) {
-		log, err := os.ReadFile(filepath.Join(project.cacheDir, "server.log"))
+		log, err := os.ReadFile(filepath.Join(root.ServerDir(project.root), "server.log"))
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -166,7 +166,7 @@ func TestRealServer(t *testing.T) {
 
 		linked.warmUp(t)
 
-		log, err := os.ReadFile(filepath.Join(linked.cacheDir, "server.log"))
+		log, err := os.ReadFile(filepath.Join(root.ServerDir(linked.root), "server.log"))
 		check(t, err)
 		// A server with an empty index does not log this.
 		if want := "Workspace model restored from the database cache"; !bytes.Contains(log, []byte(want)) {
@@ -255,10 +255,10 @@ func newProject(t *testing.T) project {
 	t.Cleanup(func() {
 		// kotlin-lsp keeps the index outside of the temp folder.
 		project.restart(t)
-		logs, err := filepath.Glob(filepath.Join(cacheRoot, "*", "server.log"))
+		records, err := filepath.Glob(filepath.Join(cacheRoot, "*", "index"))
 		check(t, err)
-		for _, log := range logs {
-			indexDir, found := server.LoggedIndexDir(filepath.Dir(log))
+		for _, record := range records {
+			indexDir, found := server.RecordedIndexDir(filepath.Dir(record))
 			if found && filepath.Base(filepath.Dir(indexDir)) == "workspaces" {
 				check(t, os.RemoveAll(indexDir))
 			}
@@ -324,7 +324,7 @@ func (project project) warmUp(t *testing.T) {
 	if output, err := command.CombinedOutput(); err != nil {
 		t.Fatalf("warmup: %v\n%s", err, output)
 	}
-	if !server.Runs(project.cacheDir) {
+	if !server.Opened(project.cacheDir) {
 		t.Fatal("no server runs after the warm-up")
 	}
 }
@@ -334,7 +334,7 @@ func (project project) restart(t *testing.T) {
 	if output, err := exec.Command(project.binary, "restart").CombinedOutput(); err != nil {
 		t.Fatalf("restart: %v\n%s", err, output)
 	}
-	if server.Runs(project.cacheDir) {
+	if server.Opened(project.cacheDir) {
 		t.Fatalf("the server of %s runs after the restart", project.cacheDir)
 	}
 }

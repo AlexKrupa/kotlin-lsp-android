@@ -18,7 +18,7 @@ type Properties struct {
 	// Heap is the maximum heap size of the server in the format of -Xmx, for example 6g.
 	Heap string
 	// JavaHome is the JDK of Gradle: the java-home key, or else the JAVA_HOME variable. Without
-	// the key, the JDK depends on the environment of the client that starts the server.
+	// the key, the JDK depends on the environment of the client.
 	JavaHome string
 	// IdleStop is the time with no client before the server stops.
 	IdleStop time.Duration

@@ -185,11 +185,11 @@ java-home=/Library/Java/JavaVirtualMachines/zulu-21.jdk/Contents/Home
 | Key | Value | Default |
 | --- | --- | --- |
 | `heap` | Maximum heap of the server, in the format of `-Xmx`, for example `6g` or `4096m`. The binary adds `-Xmx<heap>` to `IJ_JAVA_OPTIONS` of the server, not of Gradle. | 2 GB, from `-Xmx2048m` in the `intellij-server.vmoptions` file of Homebrew |
-| `java-home` | The JDK of all Gradle runs of the root: the import of the server, the library sources, and the model of the `.gradle.kts` files. The folder must contain `bin/java`. The analysis of the code also uses this JDK, but a module with a Gradle toolchain uses the JDK of the toolchain. | `JAVA_HOME` of the client that starts the server. Without it, kotlin-lsp takes the newest installed JDK that the Gradle version supports. |
+| `java-home` | The JDK of all Gradle runs of the root: the import of the server, the library sources, and the model of the `.gradle.kts` files. The folder must contain `bin/java`. The analysis of the code also uses this JDK, but a module with a Gradle toolchain uses the JDK of the toolchain. | `JAVA_HOME` of the client. Without it, kotlin-lsp takes the newest installed JDK that the Gradle version supports. |
 | `idle-stop` | Time with no client before the server stops, in the format of Go durations, for example `30m` or `2h`. | `1h` |
 
-The binary reads the file at each start of a server. A change applies after the next idle stop or a
-stop of the server. A change of `idle-stop` applies only after the next idle stop. If the file has
+A change of `heap` or `idle-stop` applies at the next start of the server. A change of `java-home`
+applies at the next start of a client, and starts an import. If the file has
 an unknown key or an invalid value, the client does not start and shows the error. To use one file in all worktrees of a repo, link it into each worktree.
 
 ### Gradle scripts
@@ -223,11 +223,11 @@ task of the selected variant. The server then knows the opt-ins of `optIn` and o
 - After a `clean` or a new resource, the `R` class of an app changes only after a Gradle build of
   the app and the next server start. An import that changes the jar has no effect, because the
   server reads it only at its start.
-- The `R` class of a library changes only after `kotlin-lsp variant set`, or after the first start
-  that follows a delete of the cache folder of the root.
+- The `R` class of a library changes only after `kotlin-lsp variant set`, or after a delete of the
+  cache folder of the root and `kotlin-lsp restart`.
 - A new worktree gets the `R` jars and the variant of the main worktree. A branch with new
-  resources has an old `R` class until the next `kotlin-lsp variant set` or a delete of the cache
-  folder of the root.
+  resources has an old `R` class until the next `kotlin-lsp variant set`, or a delete of the cache
+  folder of the root and `kotlin-lsp restart`.
 - After a change of the time of a build script, kotlin-lsp starts a full import, also with the
   same content. Examples are `sed -i` on all files or a `git checkout`. After an automatic import,
   the next burst of file writes, for example a mass edit, can start one more import. The binary
@@ -247,6 +247,7 @@ task of the selected variant. The server then knows the opt-ins of `optIn` and o
 | `internal/server/` | Start, shared use, and idle stop of the server of a root |
 | `internal/root/` | Gradle root of a folder |
 | `internal/lockfile/` | File locks between processes |
+| `internal/environment/` | Environment variables of the server and of Gradle |
 | `internal/sources/` | Gradle run before the first start of a root |
 | `internal/reimport/` | Import after a failed import |
 | `internal/variant/`, `internal/warmup/`, `internal/scriptmodel/`, `internal/download/`, `internal/properties/` | One subcommand or one file each |

@@ -3,6 +3,7 @@ package sources
 import (
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 
@@ -22,10 +23,16 @@ func writeWorkspaceJson(t *testing.T, cacheDir string) {
 
 func TestProjectsOmitsJsonWithoutFile(t *testing.T) {
 	root := "/tmp/some root/ąę"
-	projects := Projects(root, t.TempDir())
+	cacheDir := t.TempDir()
 
-	want := []lsp.Project{{Type: "gradle", Path: "file:///tmp/some%20root/%C4%85%C4%99"}}
-	if len(projects) != 1 || projects[0] != want[0] {
+	projects := Projects(root, cacheDir, "")
+
+	want := []lsp.Project{{
+		Type: "gradle",
+		Path: "file:///tmp/some%20root/%C4%85%C4%99",
+		Env:  map[string]string{"KOTLIN_LSP_ANDROID_OUTPUT": cacheDir},
+	}}
+	if !reflect.DeepEqual(projects, want) {
 		t.Fatalf("projects = %v, want %v", projects, want)
 	}
 }
@@ -34,11 +41,25 @@ func TestProjectsAddsJsonWithFile(t *testing.T) {
 	cacheDir := t.TempDir()
 	writeWorkspaceJson(t, cacheDir)
 
-	projects := Projects("/tmp/root", cacheDir)
+	projects := Projects("/tmp/root", cacheDir, "")
 
 	want := lsp.Project{Type: "json", Path: "file://" + cacheDir + "/library-sources"}
-	if len(projects) != 2 || projects[0].Type != "gradle" || projects[1] != want {
+	if len(projects) != 2 || projects[0].Type != "gradle" || !reflect.DeepEqual(projects[1], want) {
 		t.Fatalf("projects = %v, want gradle then %v", projects, want)
+	}
+}
+
+func TestProjectsHaveSettingsOfWorktree(t *testing.T) {
+	cacheDir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(cacheDir, "variant"), []byte("prodDebug\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	project := Projects("/tmp/root", cacheDir, "/zulu-21")[0]
+
+	want := map[string]string{"KOTLIN_LSP_ANDROID_OUTPUT": cacheDir, "LSP_ANDROID_VARIANT": "prodDebug", "JAVA_HOME": "/zulu-21"}
+	if !reflect.DeepEqual(project.Env, want) || project.JavaHome != "/zulu-21" {
+		t.Fatalf("project = %+v, want the environment %v and the Java home /zulu-21", project, want)
 	}
 }
 
@@ -63,13 +84,12 @@ func TestExistsReportsWorkspaceJson(t *testing.T) {
 	}
 }
 
-func TestPrepareRunsGradlewWithScriptAndEnv(t *testing.T) {
-	root := t.TempDir()
-	scriptPath := filepath.Join(t.TempDir(), "script.gradle")
+func TestPrepareRunsGradlewWithScriptAndSettingsOfWorktree(t *testing.T) {
+	root, cacheDir := t.TempDir(), t.TempDir()
 	report := filepath.Join(root, "report")
-	fakeGradlew(t, root, `echo "$PWD|$*|$SOME_VARIABLE" >> `+report)
+	fakeGradlew(t, root, `echo "$PWD|$*|$KOTLIN_LSP_ANDROID_OUTPUT|$JAVA_HOME|$(wc -l < "$3" | grep -c '[1-9]')" >> `+report)
 
-	if err := Prepare(root, t.TempDir(), scriptPath, append(os.Environ(), "SOME_VARIABLE=value")); err != nil {
+	if err := Prepare(root, cacheDir, "/zulu-21"); err != nil {
 		t.Fatal(err)
 	}
 
@@ -78,8 +98,9 @@ func TestPrepareRunsGradlewWithScriptAndEnv(t *testing.T) {
 		t.Fatal(err)
 	}
 	resolvedRoot, _ := filepath.EvalSymlinks(root)
-	want := resolvedRoot + "|-q -I " + scriptPath + " lspLibrarySources|value\n" +
-		resolvedRoot + "|-q -I " + scriptPath + " lspRClassJars --continue|value\n"
+	command := resolvedRoot + "|-q -I " + filepath.Join(cacheDir, "lsp-library-sources.gradle")
+	settings := "|" + cacheDir + "|/zulu-21|1\n"
+	want := command + " lspLibrarySources" + settings + command + " lspRClassJars --continue" + settings
 	if string(content) != want {
 		t.Fatalf("gradlew call = %q, want %q", content, want)
 	}
@@ -88,7 +109,7 @@ func TestPrepareRunsGradlewWithScriptAndEnv(t *testing.T) {
 func TestPrepareReportsMissingGradlew(t *testing.T) {
 	root := t.TempDir()
 
-	err := Prepare(root, t.TempDir(), filepath.Join(t.TempDir(), "script.gradle"), os.Environ())
+	err := Prepare(root, t.TempDir(), "")
 
 	if err == nil || !strings.Contains(err.Error(), root) {
 		t.Fatalf("error = %v, want an error that names %s", err, root)
@@ -99,7 +120,7 @@ func TestPrepareReportsFailedGradlew(t *testing.T) {
 	root := t.TempDir()
 	fakeGradlew(t, root, "exit 3")
 
-	err := Prepare(root, t.TempDir(), filepath.Join(t.TempDir(), "script.gradle"), os.Environ())
+	err := Prepare(root, t.TempDir(), "")
 
 	if err == nil || !strings.Contains(err.Error(), root) {
 		t.Fatalf("error = %v, want an error that names %s", err, root)
@@ -111,7 +132,7 @@ func TestPrepareIgnoresFailedRClassJarsAfterLibrarySources(t *testing.T) {
 	report := filepath.Join(root, "report")
 	fakeGradlew(t, root, `echo "$4" >> `+report+`; [ "$4" = lspLibrarySources ]`)
 
-	err := Prepare(root, t.TempDir(), filepath.Join(t.TempDir(), "script.gradle"), os.Environ())
+	err := Prepare(root, t.TempDir(), "")
 
 	content, _ := os.ReadFile(report)
 	if string(content) != "lspLibrarySources\nlspRClassJars\n" {
@@ -129,7 +150,7 @@ func TestPrepareMissingBuildsOnlyRClassJarsOnceForCacheWithoutThem(t *testing.T)
 	fakeGradlew(t, root, `echo "$4" >> `+report+`; exit 3`)
 
 	for range 2 {
-		if err := PrepareMissing(root, cacheDir, filepath.Join(cacheDir, "script.gradle"), os.Environ()); err != nil {
+		if err := PrepareMissing(root, cacheDir, ""); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -147,7 +168,7 @@ func TestPrepareMissingRunsBothTasksWithoutWorkspaceJson(t *testing.T) {
 	report := filepath.Join(root, "report")
 	fakeGradlew(t, root, `echo "$4" >> `+report)
 
-	if err := PrepareMissing(root, cacheDir, filepath.Join(cacheDir, "script.gradle"), os.Environ()); err != nil {
+	if err := PrepareMissing(root, cacheDir, ""); err != nil {
 		t.Fatal(err)
 	}
 
@@ -160,10 +181,10 @@ func TestFailedPrepareLeavesNoJsonProject(t *testing.T) {
 	root, cacheDir := t.TempDir(), t.TempDir()
 	fakeGradlew(t, root, "exit 3")
 
-	if err := Prepare(root, cacheDir, filepath.Join(cacheDir, "script.gradle"), os.Environ()); err == nil {
+	if err := Prepare(root, cacheDir, ""); err == nil {
 		t.Fatal("Prepare returned no error for a failed Gradle run")
 	}
-	projects := Projects(root, cacheDir)
+	projects := Projects(root, cacheDir, "")
 
 	if len(projects) != 1 || projects[0].Type != "gradle" {
 		t.Fatalf("projects = %v, want only the gradle project", projects)

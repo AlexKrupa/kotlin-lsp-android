@@ -2,29 +2,28 @@ package server
 
 import (
 	"bufio"
+	"errors"
 	"fmt"
-	"net"
 	"os"
 	"os/exec"
 	"path/filepath"
-	"strconv"
 	"strings"
 	"sync"
-	"sync/atomic"
 	"syscall"
 	"testing"
 	"time"
 
 	"github.com/AlexKrupa/kotlin-lsp-android/internal/lsp"
 	"github.com/AlexKrupa/kotlin-lsp-android/internal/properties"
+	"github.com/AlexKrupa/kotlin-lsp-android/internal/root"
 )
 
 func TestMain(m *testing.M) {
 	// StartWatch starts its own executable, which is the test binary here.
-	if len(os.Args) == 4 && os.Args[1] == "watch" {
+	if len(os.Args) == 3 && os.Args[1] == "watch" {
 		// This process must not remove the real kotlin-lsp indexes.
 		workspacesDir = func() string { return "" }
-		if err := Watch(os.Args[2], time.Hour); err != nil {
+		if err := Watch(os.Args[2]); err != nil {
 			fmt.Fprintln(os.Stderr, err)
 			os.Exit(1)
 		}
@@ -51,20 +50,19 @@ func TestMain(m *testing.M) {
 	os.Exit(code)
 }
 
-// newCacheDir returns a cache folder whose server is killed at the end of the test.
-func newCacheDir(t *testing.T) string {
+var testProperties = properties.Properties{IdleStop: time.Hour}
+
+// newRoot returns a root in a new cache root whose servers stop at the end of the test.
+func newRoot(t *testing.T) string {
 	t.Helper()
-	cacheDir := t.TempDir()
+	cacheRoot := t.TempDir()
+	t.Setenv("KOTLIN_LSP_CACHE", cacheRoot)
 	t.Cleanup(func() {
-		content, err := os.ReadFile(filepath.Join(cacheDir, "pid"))
-		if err != nil {
-			return
-		}
-		if pid, err := strconv.Atoi(string(content)); err == nil {
-			_ = syscall.Kill(pid, syscall.SIGKILL)
+		if _, err := StopAll(cacheRoot); err != nil {
+			t.Error(err)
 		}
 	})
-	return cacheDir
+	return t.TempDir()
 }
 
 func readFile(t *testing.T, path string) string {
@@ -76,267 +74,325 @@ func readFile(t *testing.T, path string) string {
 	return string(content)
 }
 
-func ensure(t *testing.T, cacheDir string) net.Conn {
+func writeFile(t *testing.T, path, content string) {
 	t.Helper()
-	conn, err := Ensure(os.TempDir(), cacheDir, os.Environ(), func() {})
-	if err != nil {
-		t.Fatalf("Ensure returned error: %v", err)
-	}
-	t.Cleanup(func() { conn.Close() })
-	return conn
-}
-
-func TestEnsureStartsServerAndConnects(t *testing.T) {
-	cacheDir := newCacheDir(t)
-
-	conn := ensure(t, cacheDir)
-
-	if err := lsp.WriteMessage(conn, []byte("{}")); err != nil {
-		t.Fatalf("write to server: %v", err)
-	}
-	if body, err := lsp.ReadMessage(bufio.NewReader(conn)); err != nil || string(body) != "{}" {
-		t.Fatalf("echo = %q, %v, want {}", body, err)
-	}
-	for _, name := range []string{"pid", "port"} {
-		if _, err := os.Stat(filepath.Join(cacheDir, name)); err != nil {
-			t.Fatalf("%s missing: %v", name, err)
-		}
-	}
-}
-
-func TestEnsureWritesRootFile(t *testing.T) {
-	cacheDir := newCacheDir(t)
-
-	ensure(t, cacheDir)
-
-	if content := readFile(t, filepath.Join(cacheDir, "root")); content != os.TempDir() {
-		t.Fatalf("root file = %q, want %q", content, os.TempDir())
-	}
-}
-
-func TestEnsureReusesRunningServer(t *testing.T) {
-	cacheDir := newCacheDir(t)
-
-	ensure(t, cacheDir)
-	firstPid := readFile(t, filepath.Join(cacheDir, "pid"))
-	ensure(t, cacheDir)
-	secondPid := readFile(t, filepath.Join(cacheDir, "pid"))
-
-	if firstPid != secondPid {
-		t.Fatalf("pid changed from %s to %s", firstPid, secondPid)
-	}
-}
-
-func TestEnsureStartsServerWithEmptyLog(t *testing.T) {
-	cacheDir := newCacheDir(t)
-	logPath := filepath.Join(cacheDir, "server.log")
-	if err := os.WriteFile(logPath, []byte("line of the previous server\n"), 0o644); err != nil {
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 		t.Fatal(err)
 	}
+	if err := os.WriteFile(path, []byte(content), 0o644); err != nil {
+		t.Fatal(err)
+	}
+}
 
-	ensure(t, cacheDir)
+func connectWith(rootPath string, read properties.Properties) (*Client, error) {
+	worktree, err := OpenWorktree(rootPath)
+	if err != nil {
+		return nil, err
+	}
+	defer worktree.Close()
+	return worktree.Connect(read)
+}
+
+func connectClient(t *testing.T, rootPath string) *Client {
+	t.Helper()
+	client, err := connectWith(rootPath, testProperties)
+	if err != nil {
+		t.Fatalf("Connect returned error: %v", err)
+	}
+	t.Cleanup(func() { client.Close() })
+	return client
+}
+
+// exchange sends a message to the server and returns the next message of the server.
+func exchange(t *testing.T, client *Client, message string) string {
+	t.Helper()
+	if err := lsp.WriteMessage(client, []byte(message)); err != nil {
+		t.Fatalf("write to server: %v", err)
+	}
+	body, err := lsp.ReadMessage(bufio.NewReader(client))
+	if err != nil {
+		t.Fatalf("read from server: %v", err)
+	}
+	return string(body)
+}
+
+func initializeRequest(rootPath string) string {
+	return fmt.Sprintf(`{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"rootPath":%q}}`, rootPath)
+}
+
+func initialize(t *testing.T, client *Client, rootPath string) error {
+	t.Helper()
+	return client.Initialized([]byte(exchange(t, client, initializeRequest(rootPath))))
+}
+
+func TestConnectStartsServerForRoot(t *testing.T) {
+	rootPath := newRoot(t)
+
+	client := connectClient(t, rootPath)
+
+	if got := exchange(t, client, "{}"); got != "{}" {
+		t.Fatalf("echo = %q, want {}", got)
+	}
+	if !Opened(root.CacheDir(rootPath)) {
+		t.Fatal("Opened = false with a connected client")
+	}
+	if got := readFile(t, filepath.Join(root.CacheDir(rootPath), "root")); got != rootPath {
+		t.Fatalf("root file = %q, want %q", got, rootPath)
+	}
+}
+
+func TestConnectReusesRunningServer(t *testing.T) {
+	rootPath := newRoot(t)
+	pidPath := filepath.Join(root.ServerDir(rootPath), "pid")
+
+	connectClient(t, rootPath)
+	firstPID := readFile(t, pidPath)
+	connectClient(t, rootPath)
+
+	if secondPID := readFile(t, pidPath); firstPID != secondPID {
+		t.Fatalf("pid changed from %s to %s", firstPID, secondPID)
+	}
+}
+
+func TestConnectStartsServerWithEmptyLog(t *testing.T) {
+	rootPath := newRoot(t)
+	logPath := filepath.Join(root.ServerDir(rootPath), "server.log")
+	writeFile(t, logPath, "line of the previous server\n")
+
+	connectClient(t, rootPath)
 
 	if content := readFile(t, logPath); strings.Contains(content, "previous server") {
 		t.Fatalf("server.log = %q, want no lines of the previous server", content)
 	}
 }
 
-func TestEnsureStartsOneServerForConcurrentClients(t *testing.T) {
-	cacheDir := newCacheDir(t)
+func TestConnectStartsOneServerForConcurrentClients(t *testing.T) {
+	rootPath := newRoot(t)
 	var wait sync.WaitGroup
-	var prepareCount atomic.Int32
 	errs := make(chan error, 5)
 
 	for range 5 {
-		wait.Add(1)
-		go func() {
-			defer wait.Done()
-			conn, err := Ensure(os.TempDir(), cacheDir, os.Environ(), func() { prepareCount.Add(1) })
+		wait.Go(func() {
+			client, err := connectWith(rootPath, testProperties)
 			if err != nil {
 				errs <- err
 				return
 			}
-			conn.Close()
-		}()
+			client.Close()
+		})
 	}
 	wait.Wait()
 
 	close(errs)
 	for err := range errs {
-		t.Fatalf("Ensure returned error: %v", err)
+		t.Fatalf("Connect returned error: %v", err)
 	}
-	if starts := strings.Count(readFile(t, filepath.Join(cacheDir, "starts")), "\n"); starts != 1 {
+	if starts := strings.Count(readFile(t, filepath.Join(root.ServerDir(rootPath), "starts")), "\n"); starts != 1 {
 		t.Fatalf("server starts = %d, want 1", starts)
 	}
-	if got := prepareCount.Load(); got != 1 {
-		t.Fatalf("prepare calls = %d, want 1", got)
-	}
 }
 
-func TestEnsurePassesEnvironment(t *testing.T) {
-	cacheDir := newCacheDir(t)
-	t.Setenv("KOTLIN_LSP_TEST_PARENT", "1")
+func TestConnectStartsServerWithNoValueOfWorktree(t *testing.T) {
+	rootPath := newRoot(t)
+	cacheDir := root.CacheDir(rootPath)
+	writeFile(t, filepath.Join(cacheDir, "variant"), "prodDebug\n")
+	for _, name := range []string{"KOTLIN_LSP_ANDROID_OUTPUT", "LSP_ANDROID_VARIANT", "JAVA_HOME", "PWD"} {
+		t.Setenv(name, rootPath)
+	}
 
-	conn, err := Ensure(os.TempDir(), cacheDir, []string{"KOTLIN_LSP_TEST_VALUE=a b"}, func() {})
+	client, err := connectWith(rootPath, properties.Properties{Heap: "6g", JavaHome: "/zulu-21", IdleStop: time.Hour})
 	if err != nil {
-		t.Fatalf("Ensure returned error: %v", err)
+		t.Fatalf("Connect returned error: %v", err)
 	}
-	conn.Close()
+	client.Close()
 
-	lines := strings.Split(readFile(t, filepath.Join(cacheDir, "env")), "\n")
-	var hasValue bool
-	for _, line := range lines {
-		if line == "KOTLIN_LSP_TEST_VALUE=a b" {
-			hasValue = true
-		}
-		if strings.HasPrefix(line, "KOTLIN_LSP_TEST_PARENT=") {
-			t.Fatalf("server env has a variable of the parent: %s", line)
+	env := readFile(t, filepath.Join(root.ServerDir(rootPath), "env"))
+	for _, value := range []string{rootPath, cacheDir, "prodDebug", "/zulu-21"} {
+		if strings.Contains(env, value) {
+			t.Errorf("the environment of the server has the value %s of the worktree: %s", value, env)
 		}
 	}
-	if !hasValue {
-		t.Fatalf("server env %v has no KOTLIN_LSP_TEST_VALUE=a b", lines)
+	if !strings.Contains(env, "-Xmx6g") {
+		t.Errorf("the environment of the server has no -Xmx6g: %s", env)
 	}
 }
 
-func TestEnsureStartsServerWithVariantOfPrepare(t *testing.T) {
-	cacheDir := newCacheDir(t)
-	env := Env(cacheDir, "/cache/script.gradle", properties.Properties{})
-	writeVariant := func() {
-		if err := os.WriteFile(filepath.Join(cacheDir, "variant"), []byte("prodDebug\n"), 0o644); err != nil {
-			t.Fatal(err)
-		}
-	}
-
-	conn, err := Ensure(os.TempDir(), cacheDir, env, writeVariant)
-	if err != nil {
-		t.Fatalf("Ensure returned error: %v", err)
-	}
-	conn.Close()
-
-	serverEnv := strings.Split(readFile(t, filepath.Join(cacheDir, "env")), "\n")
-	if got, _ := envValue(serverEnv, "LSP_ANDROID_VARIANT"); got != "prodDebug" {
-		t.Fatalf("LSP_ANDROID_VARIANT of the server = %q, want prodDebug", got)
-	}
-	if count := countEntries(serverEnv, "LSP_ANDROID_VARIANT"); count != 1 {
-		t.Fatalf("LSP_ANDROID_VARIANT appears %d times, want 1", count)
-	}
-}
-
-func TestEnsureFailsAfterTimeout(t *testing.T) {
-	cacheDir := newCacheDir(t)
+func TestConnectFailsAfterTimeout(t *testing.T) {
+	rootPath := newRoot(t)
 	defaultTimeout := startTimeout
 	startTimeout = 2 * time.Second
 	t.Cleanup(func() { startTimeout = defaultTimeout })
+	t.Setenv("FAKE_SERVER_SILENT", "1")
 
-	_, err := Ensure(os.TempDir(), cacheDir, append(os.Environ(), "FAKE_SERVER_SILENT=1"), func() {})
+	_, err := connectWith(rootPath, testProperties)
 
 	if err == nil {
-		t.Fatal("Ensure returned no error")
+		t.Fatal("Connect returned no error")
 	}
-	if !strings.Contains(err.Error(), filepath.Join(cacheDir, "server.log")) {
-		t.Fatalf("error %q does not name server.log", err)
+	for _, want := range []string{rootPath, filepath.Join(root.ServerDir(rootPath), "server.log")} {
+		if !strings.Contains(err.Error(), want) {
+			t.Fatalf("error %q does not contain %s", err, want)
+		}
 	}
 }
 
-func TestStopEndsServer(t *testing.T) {
-	cacheDir := newCacheDir(t)
-	ensure(t, cacheDir).Close()
-	port, _, _ := strings.Cut(readFile(t, filepath.Join(cacheDir, "port")), "\n")
+func TestOpenWorktreeWaitsForOtherProcess(t *testing.T) {
+	rootPath := newRoot(t)
+	first, err := OpenWorktree(rootPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	connected := make(chan error, 1)
+	go func() {
+		client, err := connectWith(rootPath, testProperties)
+		if err == nil {
+			client.Close()
+		}
+		connected <- err
+	}()
 
-	err := Stop(cacheDir)
+	select {
+	case err := <-connected:
+		t.Fatalf("a client connected during the work of another process, error: %v", err)
+	case <-time.After(300 * time.Millisecond):
+	}
+	first.Close()
+
+	if err := <-connected; err != nil {
+		t.Fatalf("Connect returned error: %v", err)
+	}
+}
+
+func TestStopServerEndsServer(t *testing.T) {
+	rootPath := newRoot(t)
+	connectClient(t, rootPath).Close()
+	worktree, err := OpenWorktree(rootPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer worktree.Close()
+
+	err = worktree.StopServer()
 
 	if err != nil {
-		t.Fatalf("Stop returned error: %v", err)
+		t.Fatalf("StopServer returned error: %v", err)
 	}
-	if conn, err := net.Dial("tcp", net.JoinHostPort("127.0.0.1", port)); err == nil {
-		conn.Close()
-		t.Fatalf("port %s is still open", port)
+	if serverRuns(rootPath) {
+		t.Fatal("server still listens")
 	}
 }
 
-func initialize(t *testing.T, cacheDir string, env []string) {
+func startsLocked(t *testing.T) bool {
 	t.Helper()
-	conn, err := Ensure(os.TempDir(), cacheDir, env, func() {})
+	lock, err := lockServerStarts(root.CacheRoot(), syscall.LOCK_EX|syscall.LOCK_NB)
+	if errors.Is(err, syscall.EWOULDBLOCK) {
+		return true
+	}
 	if err != nil {
-		t.Fatalf("Ensure returned error: %v", err)
+		t.Fatal(err)
 	}
-	defer conn.Close()
-	if err := lsp.WriteMessage(conn, []byte(`{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}`)); err != nil {
-		t.Fatalf("write initialize: %v", err)
+	lock.Close()
+	return false
+}
+
+func TestInitializedRecordsIndexFolderAndReleasesStarts(t *testing.T) {
+	rootPath := newRoot(t)
+	client := connectClient(t, rootPath)
+	lockedBefore := startsLocked(t)
+
+	if err := initialize(t, client, rootPath); err != nil {
+		t.Fatalf("Initialized returned error: %v", err)
 	}
-	if _, err := lsp.ReadMessage(bufio.NewReader(conn)); err != nil {
-		t.Fatalf("read initialize echo: %v", err)
+
+	want := filepath.Join(root.ServerDir(rootPath), "workspaces", filepath.Base(rootPath))
+	if got, _ := RecordedIndexDir(root.CacheDir(rootPath)); got != want {
+		t.Fatalf("index folder = %q, want %q", got, want)
+	}
+	if !lockedBefore || startsLocked(t) {
+		t.Fatalf("starts lock before the record: %v, after it: %v, want only before", lockedBefore, startsLocked(t))
 	}
 }
 
-func TestCheckWatcherStopsServerAfterFailure(t *testing.T) {
-	cacheDir := newCacheDir(t)
-	initialize(t, cacheDir, append(os.Environ(), "FAKE_SERVER_WATCHER_FAILURE=1"))
+func TestInitializedKeepsStartsLockWithoutIndexFolder(t *testing.T) {
+	rootPath := newRoot(t)
+	t.Setenv("FAKE_SERVER_NO_INDEX", "1")
+	client := connectClient(t, rootPath)
 
-	err := CheckWatcher(cacheDir)
+	if err := initialize(t, client, rootPath); err != nil {
+		t.Fatalf("Initialized returned error: %v", err)
+	}
+
+	if !startsLocked(t) {
+		t.Fatal("the starts lock is free, so the removal of unused indexes can remove the index")
+	}
+	client.Close()
+	if startsLocked(t) {
+		t.Fatal("the starts lock is held after the client closed")
+	}
+}
+
+func TestInitializedStopsServerAfterWatcherFailure(t *testing.T) {
+	rootPath := newRoot(t)
+	t.Setenv("FAKE_SERVER_WATCHER_FAILURE", "1")
+	client := connectClient(t, rootPath)
+
+	err := initialize(t, client, rootPath)
 
 	if err == nil {
-		t.Fatal("CheckWatcher returned no error")
+		t.Fatal("Initialized returned no error")
 	}
-	for _, want := range []string{"macOS allows 1024 file event (FSEvents) clients", filepath.Join(cacheDir, "server.log")} {
+	for _, want := range []string{"macOS allows 1024 file event (FSEvents) clients", filepath.Join(root.ServerDir(rootPath), "server.log")} {
 		if !strings.Contains(err.Error(), want) {
 			t.Fatalf("error %q does not contain %q", err, want)
 		}
 	}
-	if serverRuns(cacheDir) {
-		t.Fatal("server still runs after the failed check")
+	if serverRuns(rootPath) {
+		t.Fatal("server still runs after the failure")
 	}
 }
 
-func TestCheckWatcherAcceptsNormalStart(t *testing.T) {
-	cacheDir := newCacheDir(t)
-	initialize(t, cacheDir, os.Environ())
-
-	err := CheckWatcher(cacheDir)
-
-	if err != nil {
-		t.Fatalf("CheckWatcher returned error: %v", err)
+func TestInitializedFindsWatcherFailureOfNextServer(t *testing.T) {
+	rootPath := newRoot(t)
+	client := connectClient(t, rootPath)
+	if err := initialize(t, client, rootPath); err != nil {
+		t.Fatalf("Initialized of the normal server returned error: %v", err)
 	}
-	if !serverRuns(cacheDir) {
-		t.Fatal("server does not run after the check")
+	if _, err := StopAll(root.CacheRoot()); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("FAKE_SERVER_WATCHER_FAILURE", "1")
+
+	if err := initialize(t, connectClient(t, rootPath), rootPath); err == nil {
+		t.Fatal("Initialized of the failed server returned no error")
 	}
 }
 
 func TestCheckWatcherFindsFailureAcrossReadParts(t *testing.T) {
-	cacheDir := newCacheDir(t)
+	serverDir := t.TempDir()
 	content := strings.Repeat("x", 1<<20-5) + "FileWatcherException\n"
-	if err := os.WriteFile(filepath.Join(cacheDir, "server.log"), []byte(content), 0o644); err != nil {
-		t.Fatal(err)
-	}
+	writeFile(t, filepath.Join(serverDir, "server.log"), content)
 
-	if err := CheckWatcher(cacheDir); err == nil {
-		t.Fatal("CheckWatcher returned no error")
-	}
-}
-
-func writeLog(t *testing.T, cacheDir, name, content string) {
-	t.Helper()
-	if err := os.WriteFile(filepath.Join(cacheDir, name), []byte(content), 0o644); err != nil {
-		t.Fatal(err)
+	if err := checkWatcher(serverDir); err == nil {
+		t.Fatal("checkWatcher returned no error")
 	}
 }
 
 func TestCheckWatcherSkipsCheckedPart(t *testing.T) {
-	cacheDir := newCacheDir(t)
-	writeLog(t, cacheDir, "server.log", "FileWatcherException\n"+strings.Repeat("x", 100))
-	writeLog(t, cacheDir, "watcher-checked", "25")
+	serverDir := t.TempDir()
+	writeFile(t, filepath.Join(serverDir, "server.log"), "FileWatcherException\n"+strings.Repeat("x", 100))
+	writeFile(t, filepath.Join(serverDir, "watcher-checked"), "25")
 
-	if err := CheckWatcher(cacheDir); err != nil {
-		t.Fatalf("CheckWatcher returned error: %v", err)
+	if err := checkWatcher(serverDir); err != nil {
+		t.Fatalf("checkWatcher returned error: %v", err)
 	}
 }
 
 func TestCheckWatcherFindsFailureSplitOverChecks(t *testing.T) {
-	cacheDir := newCacheDir(t)
-	logPath := filepath.Join(cacheDir, "server.log")
-	writeLog(t, cacheDir, "server.log", "xxFileWatcher")
-	if err := CheckWatcher(cacheDir); err != nil {
-		t.Fatalf("first CheckWatcher returned error: %v", err)
+	serverDir := t.TempDir()
+	logPath := filepath.Join(serverDir, "server.log")
+	writeFile(t, filepath.Join(serverDir, "server.log"), "xxFileWatcher")
+	if err := checkWatcher(serverDir); err != nil {
+		t.Fatalf("first checkWatcher returned error: %v", err)
 	}
 	file, err := os.OpenFile(logPath, os.O_APPEND|os.O_WRONLY, 0o644)
 	if err != nil {
@@ -347,38 +403,20 @@ func TestCheckWatcherFindsFailureSplitOverChecks(t *testing.T) {
 	}
 	file.Close()
 
-	if err := CheckWatcher(cacheDir); err == nil {
-		t.Fatal("second CheckWatcher returned no error")
-	}
-}
-
-func TestCheckWatcherResetsOffsetAtStart(t *testing.T) {
-	cacheDir := newCacheDir(t)
-	initialize(t, cacheDir, os.Environ())
-	if err := CheckWatcher(cacheDir); err != nil {
-		t.Fatalf("CheckWatcher of the normal server returned error: %v", err)
-	}
-	if err := Stop(cacheDir); err != nil {
-		t.Fatalf("Stop returned error: %v", err)
-	}
-	initialize(t, cacheDir, append(os.Environ(), "FAKE_SERVER_WATCHER_FAILURE=1"))
-
-	if err := CheckWatcher(cacheDir); err == nil {
-		t.Fatal("CheckWatcher of the failed server returned no error")
+	if err := checkWatcher(serverDir); err == nil {
+		t.Fatal("second checkWatcher returned no error")
 	}
 }
 
 func TestCheckWatcherStartsAtZeroAfterOffsetPastEnd(t *testing.T) {
-	cacheDir := newCacheDir(t)
-	writeLog(t, cacheDir, "server.log", "FileWatcherException\n")
-	writeLog(t, cacheDir, "watcher-checked", "999999")
+	serverDir := t.TempDir()
+	writeFile(t, filepath.Join(serverDir, "server.log"), "FileWatcherException\n")
+	writeFile(t, filepath.Join(serverDir, "watcher-checked"), "999999")
 
-	if err := CheckWatcher(cacheDir); err == nil {
-		t.Fatal("CheckWatcher returned no error")
+	if err := checkWatcher(serverDir); err == nil {
+		t.Fatal("checkWatcher returned no error")
 	}
 }
-
-const initializeRequest = `{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}`
 
 func shortIndexFolderTimeout(t *testing.T) {
 	defaultTimeout := indexFolderTimeout
@@ -386,199 +424,60 @@ func shortIndexFolderTimeout(t *testing.T) {
 	t.Cleanup(func() { indexFolderTimeout = defaultTimeout })
 }
 
-func TestIndexDirReturnsFolderAndStopsServer(t *testing.T) {
-	cacheDir := newCacheDir(t)
+func indexDirOf(t *testing.T, rootPath string) (string, error) {
+	t.Helper()
+	worktree, err := OpenWorktree(rootPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer worktree.Close()
+	return worktree.IndexDir(testProperties, []byte(initializeRequest(rootPath)))
+}
 
-	indexDir, err := IndexDir(os.TempDir(), cacheDir, os.Environ(), []byte(initializeRequest))
+func TestIndexDirRecordsFolderAndStopsServer(t *testing.T) {
+	rootPath := newRoot(t)
+
+	indexDir, err := indexDirOf(t, rootPath)
 
 	if err != nil {
 		t.Fatalf("IndexDir returned error: %v", err)
 	}
-	if want := filepath.Join(cacheDir, "workspaces", "key"); indexDir != want {
+	if want := filepath.Join(root.ServerDir(rootPath), "workspaces", filepath.Base(rootPath)); indexDir != want {
 		t.Fatalf("IndexDir = %s, want %s", indexDir, want)
 	}
-	if Runs(cacheDir) {
+	if recorded, _ := RecordedIndexDir(root.CacheDir(rootPath)); recorded != indexDir {
+		t.Fatalf("recorded index folder = %q, want %s", recorded, indexDir)
+	}
+	if runs(root.ServerDir(rootPath)) {
 		t.Fatal("server process still runs after IndexDir")
 	}
 }
 
-func TestIndexDirFailsWithoutLine(t *testing.T) {
+func TestIndexDirFailsWithoutFolder(t *testing.T) {
 	shortIndexFolderTimeout(t)
-	cacheDir := newCacheDir(t)
+	rootPath := newRoot(t)
+	t.Setenv("FAKE_SERVER_NO_INDEX", "1")
 
-	_, err := IndexDir(os.TempDir(), cacheDir, append(os.Environ(), "FAKE_SERVER_NO_INDEX=1"), []byte(initializeRequest))
+	_, err := indexDirOf(t, rootPath)
 
 	if err == nil {
 		t.Fatal("IndexDir returned no error")
 	}
-	if serverRuns(cacheDir) {
+	if serverRuns(rootPath) {
 		t.Fatal("server still runs after IndexDir")
 	}
 }
 
 func TestIndexDirFailsAfterWatcherFailure(t *testing.T) {
-	cacheDir := newCacheDir(t)
+	rootPath := newRoot(t)
+	t.Setenv("FAKE_SERVER_WATCHER_FAILURE", "1")
 
-	_, err := IndexDir(os.TempDir(), cacheDir, append(os.Environ(), "FAKE_SERVER_WATCHER_FAILURE=1"), []byte(initializeRequest))
+	_, err := indexDirOf(t, rootPath)
 
 	if err == nil || !strings.Contains(err.Error(), "macOS allows 1024 file event (FSEvents) clients") {
-		t.Fatalf("IndexDir error = %v, want the error of CheckWatcher", err)
+		t.Fatalf("IndexDir error = %v, want the error of the watcher check", err)
 	}
-	if serverRuns(cacheDir) {
+	if serverRuns(rootPath) {
 		t.Fatal("server still runs after IndexDir")
-	}
-}
-
-func TestLoggedIndexDirReadsLine(t *testing.T) {
-	cacheDir := t.TempDir()
-	content := "2026-11-27 23:39:06,324 [   37]   INFO - #c.i.l.s.w.ServerClasspathRootsKt - Server class path roots: 445\n" +
-		"2026-11-27 23:39:06,390 [  242]   INFO - #c.i.l.s.w.LsWorkspaceKt - Index directory: /caches/workspaces/d35e/index/kotlin-server\n"
-	if err := os.WriteFile(filepath.Join(cacheDir, "server.log"), []byte(content), 0o644); err != nil {
-		t.Fatal(err)
-	}
-
-	indexDir, found := LoggedIndexDir(cacheDir)
-
-	if !found || indexDir != "/caches/workspaces/d35e" {
-		t.Fatalf("LoggedIndexDir = %q, %v, want /caches/workspaces/d35e, true", indexDir, found)
-	}
-}
-
-func TestLoggedIndexDirWithoutLog(t *testing.T) {
-	if indexDir, found := LoggedIndexDir(t.TempDir()); found {
-		t.Fatalf("LoggedIndexDir = %q, true, want false", indexDir)
-	}
-}
-
-// envValue returns the value of the last entry for name, and whether one exists.
-func envValue(env []string, name string) (string, bool) {
-	value, found := "", false
-	for _, entry := range env {
-		if rest, ok := strings.CutPrefix(entry, name+"="); ok {
-			value, found = rest, true
-		}
-	}
-	return value, found
-}
-
-func countEntries(env []string, name string) int {
-	count := 0
-	for _, entry := range env {
-		if strings.HasPrefix(entry, name+"=") {
-			count++
-		}
-	}
-	return count
-}
-
-const gradleOptions = "-Dorg.gradle.isolated-projects=false"
-
-func TestEnvAppendsToExistingOptions(t *testing.T) {
-	t.Setenv("JAVA_TOOL_OPTIONS", "-Xmx1g")
-	t.Setenv("IJ_JAVA_OPTIONS", "-Da=b")
-
-	env := Env(t.TempDir(), "/cache/script.gradle", properties.Properties{})
-
-	if got, _ := envValue(env, "JAVA_TOOL_OPTIONS"); got != "-Xmx1g "+gradleOptions {
-		t.Errorf("JAVA_TOOL_OPTIONS = %q", got)
-	}
-	if got, _ := envValue(env, "IJ_JAVA_OPTIONS"); got != "-Da=b -Dcom.jetbrains.ls.imports.gradle.init.scripts=/cache/script.gradle" {
-		t.Errorf("IJ_JAVA_OPTIONS = %q", got)
-	}
-	for _, name := range []string{"JAVA_TOOL_OPTIONS", "IJ_JAVA_OPTIONS"} {
-		if count := countEntries(env, name); count != 1 {
-			t.Errorf("%s appears %d times, want 1", name, count)
-		}
-	}
-}
-
-func TestEnvSetsOptionsWithoutParentValues(t *testing.T) {
-	t.Setenv("JAVA_TOOL_OPTIONS", "")
-	t.Setenv("IJ_JAVA_OPTIONS", "")
-
-	env := Env(t.TempDir(), "/cache/script.gradle", properties.Properties{})
-
-	if got, _ := envValue(env, "JAVA_TOOL_OPTIONS"); got != gradleOptions {
-		t.Errorf("JAVA_TOOL_OPTIONS = %q", got)
-	}
-	if got, _ := envValue(env, "IJ_JAVA_OPTIONS"); got != "-Dcom.jetbrains.ls.imports.gradle.init.scripts=/cache/script.gradle" {
-		t.Errorf("IJ_JAVA_OPTIONS = %q", got)
-	}
-}
-
-func TestEnvAddsServerOptions(t *testing.T) {
-	t.Setenv("IJ_JAVA_OPTIONS", "-Da=b")
-
-	env := Env(t.TempDir(), "/cache/script.gradle", properties.Properties{Heap: "6g"})
-
-	if got, _ := envValue(env, "IJ_JAVA_OPTIONS"); got != "-Da=b -Dcom.jetbrains.ls.imports.gradle.init.scripts=/cache/script.gradle -Xmx6g" {
-		t.Fatalf("IJ_JAVA_OPTIONS = %q", got)
-	}
-}
-
-func TestEnvSetsJavaHome(t *testing.T) {
-	t.Setenv("JAVA_HOME", "/inherited/jdk")
-	t.Setenv("IJ_JAVA_OPTIONS", "")
-
-	env := Env(t.TempDir(), "/cache/script.gradle", properties.Properties{JavaHome: "/zulu-21"})
-
-	if got, _ := envValue(env, "IJ_JAVA_OPTIONS"); got != "-Dcom.jetbrains.ls.imports.gradle.init.scripts=/cache/script.gradle -Dcom.jetbrains.ls.imports.gradle.java.home=/zulu-21" {
-		t.Errorf("IJ_JAVA_OPTIONS = %q", got)
-	}
-	if got, _ := envValue(env, "JAVA_HOME"); got != "/zulu-21" {
-		t.Errorf("JAVA_HOME = %q, want /zulu-21", got)
-	}
-	if count := countEntries(env, "JAVA_HOME"); count != 1 {
-		t.Errorf("JAVA_HOME appears %d times, want 1", count)
-	}
-}
-
-func TestEnvSetsPathsAndFlags(t *testing.T) {
-	cacheRoot := t.TempDir()
-	t.Setenv("KOTLIN_LSP_CACHE", cacheRoot)
-	t.Setenv("KOTLIN_LSP_ANDROID_OUTPUT", "/stale")
-	cacheDir := filepath.Join(cacheRoot, "abc")
-
-	env := Env(cacheDir, "/cache/script.gradle", properties.Properties{})
-
-	want := map[string]string{
-		"ORG_GRADLE_PROJECT_android.onlyEnableUnitTestForTheTestedBuildType": "false",
-		"KOTLIN_LSP_ANDROID_OUTPUT": cacheDir,
-		"KOTLIN_LSP_GRADLE_SOURCES": filepath.Join(cacheRoot, "gradle-sources"),
-	}
-	for name, value := range want {
-		if got, _ := envValue(env, name); got != value {
-			t.Errorf("%s = %q, want %q", name, got, value)
-		}
-		if count := countEntries(env, name); count != 1 {
-			t.Errorf("%s appears %d times, want 1", name, count)
-		}
-	}
-}
-
-func TestEnvSetsVariantFromFile(t *testing.T) {
-	t.Setenv("LSP_ANDROID_VARIANT", "inherited")
-	cacheDir := t.TempDir()
-	if err := os.WriteFile(filepath.Join(cacheDir, "variant"), []byte("prodDebug\n"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-
-	env := Env(cacheDir, "/cache/script.gradle", properties.Properties{})
-
-	if got, _ := envValue(env, "LSP_ANDROID_VARIANT"); got != "prodDebug" {
-		t.Errorf("LSP_ANDROID_VARIANT = %q, want prodDebug", got)
-	}
-	if count := countEntries(env, "LSP_ANDROID_VARIANT"); count != 1 {
-		t.Errorf("LSP_ANDROID_VARIANT appears %d times, want 1", count)
-	}
-}
-
-func TestEnvOmitsVariantWithoutFile(t *testing.T) {
-	t.Setenv("LSP_ANDROID_VARIANT", "inherited")
-
-	env := Env(t.TempDir(), "/cache/script.gradle", properties.Properties{})
-
-	if got, found := envValue(env, "LSP_ANDROID_VARIANT"); found {
-		t.Errorf("LSP_ANDROID_VARIANT = %q, want it not set", got)
 	}
 }

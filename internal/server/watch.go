@@ -6,8 +6,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"strconv"
-	"strings"
 	"syscall"
 	"time"
 
@@ -37,19 +35,18 @@ var workspacesDir = func() string {
 	return filepath.Join(home, "Library", "Caches", "JetBrains", "IntelliJServer", "workspaces")
 }
 
-// StartWatch starts Watch in a background process that outlives the client.
-func StartWatch(cacheDir string, idleStop time.Duration) error {
+func startWatch(serverDir string) error {
 	executable, err := os.Executable()
 	if err != nil {
 		return fmt.Errorf("find own executable: %w", err)
 	}
-	logPath := filepath.Join(cacheDir, "watch.log")
+	logPath := filepath.Join(serverDir, "watch.log")
 	log, err := os.OpenFile(logPath, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o644)
 	if err != nil {
 		return fmt.Errorf("open watch log %s: %w", logPath, err)
 	}
 	defer log.Close()
-	child := exec.Command(executable, "watch", cacheDir, idleStop.String())
+	child := exec.Command(executable, "watch", serverDir)
 	child.Stdout = log
 	child.Stderr = log
 	child.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
@@ -59,12 +56,12 @@ func StartWatch(cacheDir string, idleStop time.Duration) error {
 	return child.Process.Release()
 }
 
-// Watch stops the server of cacheDir after idleStop with no client, or with no client and no root,
-// and writes the init script again when it is missing. At its start, it removes the caches of roots
-// that no longer exist and the unused kotlin-lsp indexes. If another Watch runs for cacheDir, it
-// returns at once.
-func Watch(cacheDir string, idleStop time.Duration) error {
-	watchLock, err := lockWatch(cacheDir, syscall.LOCK_EX|syscall.LOCK_NB)
+// Watch stops the server of serverDir after its idle-stop time with no client, or with no client and
+// no root, and writes the init script again when it is missing. At its start and its end, it removes
+// the caches of roots that no longer exist and the unused server folders. At its start, it also
+// removes the unused kotlin-lsp indexes. If another Watch runs for serverDir, it returns at once.
+func Watch(serverDir string) error {
+	watchLock, err := lockWatch(serverDir, syscall.LOCK_EX|syscall.LOCK_NB)
 	if errors.Is(err, syscall.EWOULDBLOCK) {
 		return nil
 	}
@@ -75,8 +72,13 @@ func Watch(cacheDir string, idleStop time.Duration) error {
 	if err := writeWatchPID(watchLock); err != nil {
 		return err
 	}
+	idleStop, err := readIdleStop(serverDir)
+	if err != nil {
+		return err
+	}
+	cacheRoot := filepath.Dir(filepath.Dir(serverDir))
 	// In a goroutine, so that the restore of the init script does not wait for large removals.
-	go removeStale(filepath.Dir(cacheDir), workspacesDir())
+	go removeStale(cacheRoot, workspacesDir())
 
 	lastClientTime := time.Now()
 	idleCheck := time.NewTicker(watchInterval)
@@ -86,16 +88,18 @@ func Watch(cacheDir string, idleStop time.Duration) error {
 	for {
 		select {
 		case <-restore.C:
-			if err := initscript.Restore(cacheDir); err != nil {
+			if err := initscript.Restore(serverDir); err != nil {
 				fmt.Fprintf(os.Stderr, "kotlin-lsp-android: restore init script: %v\n", err)
 			}
 		case <-idleCheck.C:
-			stopped, err := stopIfIdle(cacheDir, idleStop, &lastClientTime)
+			stopped, err := stopIfIdle(serverDir, idleStop, &lastClientTime)
 			if err != nil {
 				return err
 			}
 			if stopped {
-				removeIfStale(cacheDir)
+				// Before the removal, so that the watch process of a new server can take the lock.
+				watchLock.Close()
+				removeStale(cacheRoot, "")
 				return nil
 			}
 		}
@@ -103,18 +107,18 @@ func Watch(cacheDir string, idleStop time.Duration) error {
 }
 
 // stopIfIdle holds the start lock, so that no client connects during the check and the stop.
-func stopIfIdle(cacheDir string, idleStop time.Duration, lastClientTime *time.Time) (stopped bool, err error) {
-	lock, err := lockStart(cacheDir)
+func stopIfIdle(serverDir string, idleStop time.Duration, lastClientTime *time.Time) (stopped bool, err error) {
+	lock, err := lockFolder(serverDir)
 	if err != nil {
 		return false, err
 	}
 	defer lock.Close()
 
 	// A connection for the check would add lines to the server log.
-	if !Runs(cacheDir) {
+	if !runs(serverDir) {
 		return true, nil
 	}
-	clients, err := lockClients(cacheDir, syscall.LOCK_EX|syscall.LOCK_NB)
+	clients, err := lockClients(serverDir, syscall.LOCK_EX|syscall.LOCK_NB)
 	if errors.Is(err, syscall.EWOULDBLOCK) {
 		*lastClientTime = time.Now()
 		return false, nil
@@ -123,24 +127,24 @@ func stopIfIdle(cacheDir string, idleStop time.Duration, lastClientTime *time.Ti
 		return false, err
 	}
 	clients.Close()
-	if time.Since(*lastClientTime) < idleStop && !cacheRootGone(cacheDir) {
+	if time.Since(*lastClientTime) < idleStop && !rootsGone(serverDir) {
 		return false, nil
 	}
-	if err := Stop(cacheDir); err != nil {
-		return false, fmt.Errorf("stop idle server of %s: %w", cacheDir, err)
+	if err := stop(serverDir); err != nil {
+		return false, fmt.Errorf("stop idle server of %s: %w", serverDir, err)
 	}
 	return true, nil
 }
 
-// Runs reports whether the server process of cacheDir runs.
-func Runs(cacheDir string) bool {
-	content, err := os.ReadFile(filepath.Join(cacheDir, "pid"))
+func readIdleStop(serverDir string) (time.Duration, error) {
+	path := filepath.Join(serverDir, idleStopFileName)
+	content, err := os.ReadFile(path)
 	if err != nil {
-		return false
+		return 0, fmt.Errorf("read %s: %w", path, err)
 	}
-	pid, err := strconv.Atoi(strings.TrimSpace(string(content)))
+	idleStop, err := time.ParseDuration(string(content))
 	if err != nil {
-		return false
+		return 0, fmt.Errorf("read %s: %w", path, err)
 	}
-	return syscall.Kill(pid, 0) == nil
+	return idleStop, nil
 }

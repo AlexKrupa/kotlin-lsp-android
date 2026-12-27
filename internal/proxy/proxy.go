@@ -16,9 +16,9 @@ import (
 var ErrServerClosed = errors.New("the server closed the connection")
 
 // Run copies messages between the client and the server. After a failed Gradle import, it sends
-// to failures without a wait. At the initialize response, it calls check. If check fails, Run
+// to failures without a wait. It calls check with the initialize response. If check fails, Run
 // sends the error to the client and ends.
-func Run(clientIn io.Reader, clientOut io.Writer, conn net.Conn, root string, projects []lsp.Project, failures chan<- struct{}, check func() error) error {
+func Run(clientIn io.Reader, clientOut io.Writer, conn net.Conn, root string, projects []lsp.Project, failures chan<- struct{}, check func(response []byte) error) error {
 	defer conn.Close()
 	done := make(chan error, 2)
 	initializeIDs := make(chan json.RawMessage, 1)
@@ -27,7 +27,7 @@ func Run(clientIn io.Reader, clientOut io.Writer, conn net.Conn, root string, pr
 	return <-done
 }
 
-func copyToClient(conn net.Conn, clientOut io.Writer, failures chan<- struct{}, initializeIDs <-chan json.RawMessage, check func() error) error {
+func copyToClient(conn net.Conn, clientOut io.Writer, failures chan<- struct{}, initializeIDs <-chan json.RawMessage, check func(response []byte) error) error {
 	reader := bufio.NewReader(conn)
 	var initializeID json.RawMessage
 	checked := false
@@ -49,7 +49,7 @@ func copyToClient(conn net.Conn, clientOut io.Writer, failures chan<- struct{}, 
 			}
 			if initializeID != nil && bytes.Equal(messageID(body), initializeID) {
 				checked = true
-				if err := check(); err != nil {
+				if err := check(body); err != nil {
 					return errors.Join(err, lsp.WriteErrorMessage(clientOut, "kotlin-lsp-android: "+err.Error()))
 				}
 			}

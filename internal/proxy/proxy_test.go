@@ -9,10 +9,13 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 
 	"github.com/AlexKrupa/kotlin-lsp-android/internal/lsp"
+	"github.com/AlexKrupa/kotlin-lsp-android/internal/properties"
+	"github.com/AlexKrupa/kotlin-lsp-android/internal/root"
 	"github.com/AlexKrupa/kotlin-lsp-android/internal/server"
 )
 
@@ -35,25 +38,39 @@ func TestMain(m *testing.M) {
 	os.Exit(code)
 }
 
-func noCheck() error { return nil }
+func noCheck([]byte) error { return nil }
 
-func TestProxyRewritesInitializeAndCopiesBothWays(t *testing.T) {
-	cacheDir := t.TempDir()
-	conn, err := server.Ensure(os.TempDir(), cacheDir, os.Environ(), func() {})
-	if err != nil {
-		t.Fatalf("Ensure returned error: %v", err)
-	}
+// connect returns a client of a fake server in a new cache root, and the root of the client.
+func connect(t *testing.T) (client *server.Client, rootPath string) {
+	t.Helper()
+	cacheRoot := t.TempDir()
+	t.Setenv("KOTLIN_LSP_CACHE", cacheRoot)
 	t.Cleanup(func() {
-		if err := server.Stop(cacheDir); err != nil {
+		if _, err := server.StopAll(cacheRoot); err != nil {
 			t.Error(err)
 		}
 	})
+	rootPath = t.TempDir()
+	worktree, err := server.OpenWorktree(rootPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer worktree.Close()
+	client, err = worktree.Connect(properties.Properties{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return client, rootPath
+}
+
+func TestProxyRewritesInitializeAndCopiesBothWays(t *testing.T) {
+	conn, rootPath := connect(t)
 	clientIn, toProxy := io.Pipe()
 	fromProxy, clientOut := io.Pipe()
-	projects := []lsp.Project{{Type: "gradle", Path: "file:///project"}}
+	projects := []lsp.Project{{Type: "gradle", Path: "file:///project", Env: map[string]string{"LSP_ANDROID_VARIANT": "debug"}}}
 	result := make(chan error, 1)
 	go func() {
-		result <- Run(clientIn, clientOut, conn, "/project", projects, make(chan struct{}, 1), noCheck)
+		result <- Run(clientIn, clientOut, conn, rootPath, projects, make(chan struct{}, 1), noCheck)
 	}()
 	replies := bufio.NewReader(fromProxy)
 
@@ -61,8 +78,7 @@ func TestProxyRewritesInitializeAndCopiesBothWays(t *testing.T) {
 	if err := lsp.WriteMessage(toProxy, []byte(initialize)); err != nil {
 		t.Fatalf("write initialize: %v", err)
 	}
-	initializeReply, err := lsp.ReadMessage(replies)
-	if err != nil {
+	if _, err := lsp.ReadMessage(replies); err != nil {
 		t.Fatalf("read initialize reply: %v", err)
 	}
 	didOpen := `{"jsonrpc":"2.0","method":"textDocument/didOpen","params":{}}`
@@ -75,7 +91,11 @@ func TestProxyRewritesInitializeAndCopiesBothWays(t *testing.T) {
 	}
 	toProxy.Close()
 
-	var reply struct {
+	received, err := os.ReadFile(filepath.Join(root.ServerDir(rootPath), "initializes"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var request struct {
 		Params struct {
 			RootPath              string `json:"rootPath"`
 			InitializationOptions struct {
@@ -83,14 +103,14 @@ func TestProxyRewritesInitializeAndCopiesBothWays(t *testing.T) {
 			} `json:"initializationOptions"`
 		} `json:"params"`
 	}
-	if err := json.Unmarshal(initializeReply, &reply); err != nil {
-		t.Fatalf("invalid initialize reply %s: %v", initializeReply, err)
+	if err := json.Unmarshal(received, &request); err != nil {
+		t.Fatalf("invalid initialize request %s: %v", received, err)
 	}
-	if got := reply.Params.InitializationOptions.Projects; len(got) != 1 || got[0] != projects[0] {
+	if got := request.Params.InitializationOptions.Projects; !reflect.DeepEqual(got, projects) {
 		t.Fatalf("projects = %v, want %v", got, projects)
 	}
-	if got := reply.Params.RootPath; got != "/project" {
-		t.Fatalf("rootPath = %q, want /project", got)
+	if got := request.Params.RootPath; got != rootPath {
+		t.Fatalf("rootPath = %q, want %s", got, rootPath)
 	}
 	if string(didOpenReply) != didOpen {
 		t.Fatalf("didOpen reply = %s, want %s", didOpenReply, didOpen)
@@ -100,19 +120,35 @@ func TestProxyRewritesInitializeAndCopiesBothWays(t *testing.T) {
 	}
 }
 
-func TestProxyReportsServerClose(t *testing.T) {
-	cacheDir := t.TempDir()
-	conn, err := server.Ensure(os.TempDir(), cacheDir, os.Environ(), func() {})
-	if err != nil {
-		t.Fatalf("Ensure returned error: %v", err)
+func TestProxyGivesInitializeResponseToClient(t *testing.T) {
+	conn, rootPath := connect(t)
+	clientIn, toProxy := io.Pipe()
+	defer toProxy.Close()
+	fromProxy, clientOut := io.Pipe()
+	go func() { _ = Run(clientIn, clientOut, conn, rootPath, nil, make(chan struct{}, 1), conn.Initialized) }()
+
+	if err := lsp.WriteMessage(toProxy, []byte(`{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}`)); err != nil {
+		t.Fatalf("write initialize: %v", err)
 	}
+	if _, err := lsp.ReadMessage(bufio.NewReader(fromProxy)); err != nil {
+		t.Fatalf("read initialize reply: %v", err)
+	}
+
+	want := filepath.Join(root.ServerDir(rootPath), "workspaces", filepath.Base(rootPath))
+	if got, _ := server.RecordedIndexDir(root.CacheDir(rootPath)); got != want {
+		t.Fatalf("recorded index folder = %q, want %s", got, want)
+	}
+}
+
+func TestProxyReportsServerClose(t *testing.T) {
+	conn, rootPath := connect(t)
 	clientIn, toProxy := io.Pipe()
 	defer toProxy.Close()
 	result := make(chan error, 1)
-	go func() { result <- Run(clientIn, io.Discard, conn, "/project", nil, make(chan struct{}, 1), noCheck) }()
+	go func() { result <- Run(clientIn, io.Discard, conn, rootPath, nil, make(chan struct{}, 1), noCheck) }()
 
-	if err := server.Stop(cacheDir); err != nil {
-		t.Fatalf("Stop returned error: %v", err)
+	if _, err := server.StopAll(root.CacheRoot()); err != nil {
+		t.Fatalf("StopAll returned error: %v", err)
 	}
 
 	if err := <-result; !errors.Is(err, ErrServerClosed) {
@@ -121,20 +157,11 @@ func TestProxyReportsServerClose(t *testing.T) {
 }
 
 func TestProxySignalsFailedImportAndCopiesMessage(t *testing.T) {
-	cacheDir := t.TempDir()
-	conn, err := server.Ensure(os.TempDir(), cacheDir, os.Environ(), func() {})
-	if err != nil {
-		t.Fatalf("Ensure returned error: %v", err)
-	}
-	t.Cleanup(func() {
-		if err := server.Stop(cacheDir); err != nil {
-			t.Error(err)
-		}
-	})
+	conn, rootPath := connect(t)
 	clientIn, toProxy := io.Pipe()
 	fromProxy, clientOut := io.Pipe()
 	failures := make(chan struct{}, 1)
-	go func() { _ = Run(clientIn, clientOut, conn, "/project", nil, failures, noCheck) }()
+	go func() { _ = Run(clientIn, clientOut, conn, rootPath, nil, failures, noCheck) }()
 	replies := bufio.NewReader(fromProxy)
 	if err := lsp.WriteMessage(toProxy, []byte(`{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}`)); err != nil {
 		t.Fatalf("write initialize: %v", err)
@@ -161,22 +188,13 @@ func TestProxySignalsFailedImportAndCopiesMessage(t *testing.T) {
 }
 
 func TestProxyStopsAfterFailedCheck(t *testing.T) {
-	cacheDir := t.TempDir()
-	conn, err := server.Ensure(os.TempDir(), cacheDir, os.Environ(), func() {})
-	if err != nil {
-		t.Fatalf("Ensure returned error: %v", err)
-	}
-	t.Cleanup(func() {
-		if err := server.Stop(cacheDir); err != nil {
-			t.Error(err)
-		}
-	})
+	conn, rootPath := connect(t)
 	clientIn, toProxy := io.Pipe()
 	defer toProxy.Close()
 	fromProxy, clientOut := io.Pipe()
 	result := make(chan error, 1)
-	check := func() error { return errors.New("watcher") }
-	go func() { result <- Run(clientIn, clientOut, conn, "/project", nil, make(chan struct{}, 1), check) }()
+	check := func([]byte) error { return errors.New("watcher") }
+	go func() { result <- Run(clientIn, clientOut, conn, rootPath, nil, make(chan struct{}, 1), check) }()
 
 	if err := lsp.WriteMessage(toProxy, []byte(`{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}`)); err != nil {
 		t.Fatalf("write initialize: %v", err)

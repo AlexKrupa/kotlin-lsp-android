@@ -22,26 +22,36 @@ flowchart LR
 
 | Process | Work |
 | --- | --- |
-| Proxy | Finds the root and copies the LSP messages. It adds the projects to `initialize` and sets `rootPath`, `rootUri`, and `workspaceFolders` to the root, so that all clients of the root share one index folder. At the `initialize` response, it reads `server.log` for a file watcher failure. After a failure, it stops the server and sends the error to the client. If no server runs, it starts one. After a failed import, it starts the next import. |
-| kotlin-lsp server | Analyzes the Kotlin code. It reads the library sources from `workspace.json`. It runs with `MallocLargeCache=0`, so that macOS does not keep the large memory blocks that the server frees. |
-| Seed | At the first start of a new linked worktree, copies the cache folder of the main worktree and replaces its paths. Then it starts the server once to learn the index folder of the new root, stops it, and fills the folder with an APFS clone of the main index. If the server then exits before it listens, the proxy deletes the clone and starts the server again. |
-| Gradle run | Runs the init script `gradle/lsp-library-sources.gradle`: before the first server start, after `variant set`, and in each server import. It writes the library sources, the variants, and the `R` jars. In the server import, it gives each Android module a `compileKotlin` task with the Kotlin compiler options of the selected variant. |
-| Watch process | Stops the server after the `idle-stop` time with no client, 1 hour by default. Stops it within a minute if no client is connected and its root no longer exists. Writes the init script again after kotlin-lsp deletes it. Removes the caches of roots that no longer exist. |
+| Proxy | Finds the root and copies the LSP messages. It adds the projects to `initialize` and sets `rootPath`, `rootUri`, and `workspaceFolders` to the root, so that all clients of the root share one index folder. It also adds the settings of the root to `initialize`: the cache folder, the variant, and the JDK. At the `initialize` response, it saves the index folder and reads `server.log` for a file watcher failure. After a failure, it stops the server and sends the error to the client. If no server runs, it starts one. After a failed import, it starts the next import. |
+| kotlin-lsp server | Analyzes the Kotlin code. Its environment has no value of a root. It reads the library sources from `workspace.json`. It runs with `MallocLargeCache=0`, so that macOS does not keep the large memory blocks that the server frees. |
+| Seed | At the first start of a new linked worktree, copies the cache folder of the main worktree and replaces its paths. Then it starts the server once to get the index folder of the new root, stops it, and fills the folder with an APFS clone of the main index. If the server then exits before it listens, the proxy deletes the clone and starts the server again. |
+| Gradle run | Runs the init script `gradle/lsp-library-sources.gradle`: before the first server start, after `variant set`, and in each server import. The separate run holds the lock of the root and uses its own copy of the script. It writes the library sources, the variants, and the `R` jars. In the server import, it gives each Android module a `compileKotlin` task with the Kotlin compiler options of the selected variant. |
+| Watch process | Stops the server after the `idle-stop` time with no client, 1 hour by default. Stops it within a minute if no client is connected and its root no longer exists. Writes the init script again after kotlin-lsp deletes it. Removes the caches of roots that no longer exist, and the server folders with no root. |
 | Neovim plugin | Restarts the client after `variant set`, moves library locations to sources, and does the name lookup in `.gradle.kts` files. |
 | Claude Code plugin | Starts the proxy for `.kt` and `.kts` files. |
 
 ## Cache folder
 
 The cache root is `$KOTLIN_LSP_CACHE`. The default is `~/.cache/kotlin-lsp`. Each Gradle root has
-the folder `<cache root>/<key>/`. The key is the first 12 hex characters of `sha256(root path)`.
+the folder `<cache root>/<key>/`, and its server has the folder `<cache root>/servers/<key>/`. The
+key is the first 12 hex characters of `sha256(root path)`.
 
 | File | Content |
 | --- | --- |
-| `<key>/server.log` | Log of the server. Each server start empties it. The Gradle import logs only warnings and errors, because its INFO lines grow the log by hundreds of MB per hour. |
-| `<key>/watcher-checked` | The size of `server.log` that the check for the file watcher failure read |
-| `<key>/watch.log` | Log of the watch process |
-| `<key>/watch.lock` | The watch process holds this lock. The file has its process ID, for `kotlin-lsp restart`. |
+| `servers/<key>/server.log` | Log of the server. Each server start empties it. The Gradle import logs only warnings and errors, because its INFO lines grow the log by hundreds of MB per hour. |
+| `servers/<key>/port`, `servers/<key>/pid` | The port and the process ID of the server |
+| `servers/<key>/idle-stop` | The `idle-stop` time, from the start of the server |
+| `servers/<key>/lsp-library-sources.gradle` | The init script of the server imports. kotlin-lsp deletes it after each import. |
+| `servers/<key>/lock` | A client holds this lock while it connects to the server or starts it |
+| `servers/<key>/clients` | Each connected client holds this lock shared |
+| `servers/<key>/watcher-checked` | The size of `server.log` that the check for the file watcher failure read |
+| `servers/<key>/watch.log` | Log of the watch process |
+| `servers/<key>/watch.lock` | The watch process holds this lock. The file has its process ID, for `kotlin-lsp restart`. |
+| `<key>/lock` | The lock of the root. `variant set` holds it for its whole run, a client until it is connected. Thus a client never starts with a variant whose `R` jars do not exist yet. |
 | `<key>/root` | The root path, for the cleanup |
+| `<key>/server` | The key and the process ID of the server that the last client connected to |
+| `<key>/index` | The index folder of kotlin-lsp for the root |
+| `<key>/lsp-library-sources.gradle` | The init script of the separate Gradle run |
 | `<key>/variant` | The variant that `variant set` saved |
 | `<key>/variants.json` | The variants of each module |
 | `<key>/library-sources/workspace.json` | The libraries with their sources, for the server |
@@ -50,22 +60,22 @@ the folder `<cache root>/<key>/`. The key is the first 12 hex characters of `sha
 | `<key>/download-started` | Has the time of `missing-sources.json` at the last start of the download. A newer list starts the download again. |
 | `<key>/last-import` | The time of the last import. The script model runs only after a new import. |
 | `download.log` | Log of the background downloads of the Android SDK and Gradle sources |
-| `starts.lock` | Each server start holds it shared, the removal of unused indexes exclusive |
+| `starts.lock` | Each client holds it shared until it saved its index folder. The removal of unused folders holds it exclusive. |
 
 kotlin-lsp keeps its index outside the cache root, in
 `~/Library/Caches/JetBrains/IntelliJServer/workspaces/<index key>/index/kotlin-server/rocks/`. It
 is a RocksDB database with the index and the workspace model. The index key has no known formula.
 It depends on the exact text of `rootPath`, `rootUri`, and the `workspaceFolders` URIs of
 `initialize`. A different text, for example a `/` at the end of `rootUri`, gives a new index
-folder, which kotlin-lsp builds from the start. The server logs the folder at each `initialize`:
+folder, which kotlin-lsp builds from the start. The `initialize` response has the folder in
+`capabilities.experimental.indexDir`, with the suffix `/index/kotlin-server`.
 
-```
-INFO - #c.i.l.s.w.LsWorkspaceKt - Index directory: <index folder>/index/kotlin-server
-```
+The cleanup of stale caches also removes each folder of `workspaces` that no cache folder has in its
+`index` file. While a client holds `starts.lock`, it waits up to 30 seconds, then skips this step.
 
-The cleanup of stale caches also removes each folder of `workspaces` that no cache folder logs and
-that no running server uses. While a server starts, or while a running server has not logged its
-index folder yet, it waits up to 30 seconds, then skips this step.
+An older version of the binary kept the files of the server in `<key>/`. The file `<key>/server.log`
+marks such a folder. The next client stops the old server and saves the index folder from the log.
+Then it deletes the old files and the `r-jars` folder, which had one path for all variants.
 
 ## Automatic imports
 

@@ -56,8 +56,8 @@ func exists(path string) bool {
 	return err == nil
 }
 
-func key(root string) string {
-	sum := sha256.Sum256([]byte(root))
+func key(path string) string {
+	sum := sha256.Sum256([]byte(path))
 	return hex.EncodeToString(sum[:])[:12]
 }
 
@@ -72,6 +72,15 @@ func CacheRoot() string {
 	return filepath.Join(home, ".cache", "kotlin-lsp")
 }
 
+// CacheDir returns the folder of a Gradle root.
 func CacheDir(root string) string {
 	return filepath.Join(CacheRoot(), key(root))
+}
+
+// ServersName is the folder of the server folders in the cache root.
+const ServersName = "servers"
+
+// ServerDir returns the folder of the server that the worktrees with the same path share.
+func ServerDir(path string) string {
+	return filepath.Join(CacheRoot(), ServersName, key(path))
 }

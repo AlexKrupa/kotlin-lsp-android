@@ -13,11 +13,12 @@ import (
 	"time"
 
 	"github.com/AlexKrupa/kotlin-lsp-android/internal/lockfile"
+	"github.com/AlexKrupa/kotlin-lsp-android/internal/root"
 )
 
-// StopAll stops the server and the watch process of each root of cacheRoot, so that the next
-// clients start the installed versions. It returns the roots whose server it stopped.
-func StopAll(cacheRoot string) ([]string, error) {
+// StopAll stops the servers and the watch processes of cacheRoot, so that the next clients start the
+// installed versions. It returns the roots of each server that it stopped.
+func StopAll(cacheRoot string) ([][]string, error) {
 	entries, err := os.ReadDir(cacheRoot)
 	if errors.Is(err, fs.ErrNotExist) {
 		return nil, nil
@@ -25,53 +26,67 @@ func StopAll(cacheRoot string) ([]string, error) {
 	if err != nil {
 		return nil, fmt.Errorf("read cache folder %s: %w", cacheRoot, err)
 	}
-	var stoppedRoots []string
+	var stoppedRoots [][]string
 	var errs []error
 	for _, entry := range entries {
-		cacheDir := filepath.Join(cacheRoot, entry.Name())
-		rootPath, err := os.ReadFile(filepath.Join(cacheDir, rootFileName))
-		if err != nil {
-			continue
+		rootPath, err := stopLegacy(filepath.Join(cacheRoot, entry.Name()))
+		errs = append(errs, err)
+		if rootPath != "" {
+			stoppedRoots = append(stoppedRoots, []string{rootPath})
 		}
-		stopped, err := stopWithWatch(cacheDir)
-		if err != nil {
-			errs = append(errs, fmt.Errorf("root %s: %w", rootPath, err))
-		}
+	}
+	for _, serverDir := range serverDirs(cacheRoot) {
+		roots, stopped, err := stopLocked(serverDir)
+		errs = append(errs, err)
 		if stopped {
-			stoppedRoots = append(stoppedRoots, string(rootPath))
+			stoppedRoots = append(stoppedRoots, roots)
 		}
 	}
 	return stoppedRoots, errors.Join(errs...)
 }
 
-// stopWithWatch holds the start lock, so that a client that reconnects at once starts its server
-// only after the old one released the index.
-func stopWithWatch(cacheDir string) (stopped bool, err error) {
-	lock, err := lockStart(cacheDir)
+func serverDirs(cacheRoot string) []string {
+	serverDirs, _ := filepath.Glob(filepath.Join(cacheRoot, root.ServersName, "*"))
+	return serverDirs
+}
+
+// stopLocked holds the lock of the server, so that a client that reconnects at once starts its
+// server only after the old one released the index.
+func stopLocked(serverDir string) (roots []string, stopped bool, err error) {
+	lock, err := lockFolder(serverDir)
 	if err != nil {
-		return false, err
+		return nil, false, err
 	}
 	defer lock.Close()
-	if err := stopWatch(cacheDir); err != nil {
+	roots = rootsOf(serverDir)
+	stopped, err = stopWithWatch(serverDir)
+	if err != nil {
+		return nil, false, fmt.Errorf("server of %s: %w", strings.Join(roots, ", "), err)
+	}
+	return roots, stopped, nil
+}
+
+func stopWithWatch(serverDir string) (stopped bool, err error) {
+	if err := stopWatch(serverDir); err != nil {
 		return false, err
 	}
-	pid := runningPID(cacheDir, "pid")
+	pid := runningPID(serverDir, pidFileName)
 	if pid == 0 {
 		return false, nil
 	}
 	if err := terminate(pid); err != nil {
 		return false, fmt.Errorf("stop server %d: %w", pid, err)
 	}
-	if err := waitForExit(cacheDir); err != nil {
+	if err := waitForExit(serverDir); err != nil {
 		return false, err
 	}
 	return true, nil
 }
 
 // runningPID returns 0 if the process ID in the file is of an ended or an unrelated process. The
-// server and the watch process have cacheDir in their arguments.
-func runningPID(cacheDir, name string) int {
-	content, err := os.ReadFile(filepath.Join(cacheDir, name))
+// server and the watch process have serverDir in their arguments.
+func runningPID(serverDir, name string) int {
+	content, err := os.ReadFile(filepath.Join(serverDir, name))
 	if err != nil {
 		return 0
 	}
@@ -81,7 +96,7 @@ func runningPID(cacheDir, name string) int {
 	}
 	arguments, err := exec.Command("ps", "-ww", "-o", "args=", "-p", strconv.Itoa(pid)).Output()
 	// Only the key, because ps can escape the other characters of the path.
-	if err != nil || !strings.Contains(string(arguments), filepath.Base(cacheDir)) {
+	if err != nil || !strings.Contains(string(arguments), filepath.Base(serverDir)) {
 		return 0
 	}
 	return pid
@@ -96,8 +111,8 @@ func terminate(pid int) error {
 
 const watchLockName = "watch.lock"
 
-func lockWatch(cacheDir string, how int) (*os.File, error) {
-	return lockfile.Lock(filepath.Join(cacheDir, watchLockName), how)
+func lockWatch(serverDir string, how int) (*os.File, error) {
+	return lockfile.Lock(filepath.Join(serverDir, watchLockName), how)
 }
 
 // The process ID in the lock file is valid only while the lock is held.
@@ -112,9 +127,9 @@ func writeWatchPID(lock *os.File) error {
 }
 
 // stopWatch does not stop a watch process of an older version, which writes no process ID.
-func stopWatch(cacheDir string) error {
+func stopWatch(serverDir string) error {
 	for deadline := time.Now().Add(stopTimeout); ; time.Sleep(pollInterval) {
-		lock, err := lockWatch(cacheDir, syscall.LOCK_EX|syscall.LOCK_NB)
+		lock, err := lockWatch(serverDir, syscall.LOCK_EX|syscall.LOCK_NB)
 		if err == nil {
 			return lock.Close()
 		}
@@ -122,7 +137,7 @@ func stopWatch(cacheDir string) error {
 			return err
 		}
 		// Read again in each round, because a client that is already connected can start the next one.
-		pid := runningPID(cacheDir, watchLockName)
+		pid := runningPID(serverDir, watchLockName)
 		if pid == 0 {
 			return nil
 		}

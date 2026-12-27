@@ -2,12 +2,13 @@ package lsp
 
 import (
 	"encoding/json"
+	"reflect"
 	"strings"
 	"testing"
 )
 
 var twoProjects = []Project{
-	{Type: "gradle", Path: "file:///root"},
+	{Type: "gradle", Path: "file:///root", Env: map[string]string{"VARIANT": "debug", "OUTPUT": "/cache"}, JavaHome: "/zulu-21"},
 	{Type: "json", Path: "file:///cache/workspace.json"},
 }
 
@@ -44,8 +45,34 @@ func TestRewriteInitializeAddsProjects(t *testing.T) {
 		t.Fatalf("RewriteInitialize returned error: %v", err)
 	}
 	projects := projectsOf(t, optionsOf(t, rewritten))
-	if len(projects) != 2 || projects[0] != twoProjects[0] || projects[1] != twoProjects[1] {
+	if !reflect.DeepEqual(projects, twoProjects) {
 		t.Fatalf("projects = %v, want %v", projects, twoProjects)
+	}
+}
+
+// A changed text of the settings starts an import.
+func TestRewriteInitializeWritesSettingsInOneForm(t *testing.T) {
+	rewritten, err := RewriteInitialize([]byte(`{"id":1,"method":"initialize","params":{}}`), "/root", twoProjects[:1])
+
+	if err != nil {
+		t.Fatalf("RewriteInitialize returned error: %v", err)
+	}
+	want := `[{"type":"gradle","path":"file:///root","env":{"OUTPUT":"/cache","VARIANT":"debug"},"java-home":"/zulu-21"}]`
+	if got := string(optionsOf(t, rewritten)["projects"]); got != want {
+		t.Fatalf("projects = %s, want %s", got, want)
+	}
+}
+
+func TestIndexDirReadsInitializeResponse(t *testing.T) {
+	for response, want := range map[string]string{
+		`{"id":1,"result":{"capabilities":{"experimental":{"indexDir":"/caches/workspaces/d35e/index/kotlin-server"}}}}`: "/caches/workspaces/d35e",
+		`{"id":1,"result":{"capabilities":{"experimental":{"indexDir":"/caches/workspaces/d35e"}}}}`:                     "",
+		`{"id":1,"result":{"capabilities":{}}}`:       "",
+		`{"id":1,"error":{"code":1,"message":"bad"}}`: "",
+	} {
+		if indexDir, found := IndexDir([]byte(response)); found != (want != "") || (found && indexDir != want) {
+			t.Errorf("IndexDir(%s) = %q, %v, want %q", response, indexDir, found, want)
+		}
 	}
 }
 
@@ -64,13 +91,8 @@ func TestRewriteInitializeKeepsClientOptions(t *testing.T) {
 	}
 	projects := projectsOf(t, options)
 	want := []Project{{Type: "maven", Path: "file:///m"}, twoProjects[0], twoProjects[1]}
-	if len(projects) != len(want) {
+	if !reflect.DeepEqual(projects, want) {
 		t.Fatalf("projects = %v, want %v", projects, want)
-	}
-	for index := range want {
-		if projects[index] != want[index] {
-			t.Fatalf("projects = %v, want %v", projects, want)
-		}
 	}
 }
 

@@ -9,8 +9,8 @@ import (
 	"slices"
 	"strings"
 
-	initscript "github.com/AlexKrupa/kotlin-lsp-android/gradle"
 	"github.com/AlexKrupa/kotlin-lsp-android/internal/properties"
+	"github.com/AlexKrupa/kotlin-lsp-android/internal/root"
 	"github.com/AlexKrupa/kotlin-lsp-android/internal/server"
 	"github.com/AlexKrupa/kotlin-lsp-android/internal/sources"
 )
@@ -36,26 +36,28 @@ func List(cacheDir string) ([]string, error) {
 }
 
 // Set stops the server also when the refresh fails, so that the next import applies the variant.
-func Set(root, cacheDir, name string) error {
-	names, err := List(cacheDir)
+func Set(rootPath, name string) error {
+	names, err := List(root.CacheDir(rootPath))
 	if err != nil {
 		return err
 	}
-	read, err := properties.Read(root)
+	read, err := properties.Read(rootPath)
 	if err != nil {
 		return err
 	}
 	if !slices.Contains(names, name) {
 		return fmt.Errorf("unknown variant %q, known variants: %s", name, strings.Join(names, ", "))
 	}
-	variantPath := filepath.Join(cacheDir, "variant")
-	if err := os.WriteFile(variantPath, []byte(name+"\n"), 0o644); err != nil {
-		return fmt.Errorf("write %s: %w", variantPath, err)
-	}
-	scriptPath, err := initscript.Write(cacheDir)
+	// A client that starts now waits until the R jars of the new variant exist.
+	worktree, err := server.OpenWorktree(rootPath)
 	if err != nil {
 		return err
 	}
-	prepareErr := sources.Prepare(root, cacheDir, scriptPath, server.Env(cacheDir, scriptPath, read))
-	return errors.Join(prepareErr, server.Stop(cacheDir))
+	defer worktree.Close()
+	variantPath := filepath.Join(worktree.CacheDir, "variant")
+	if err := os.WriteFile(variantPath, []byte(name+"\n"), 0o644); err != nil {
+		return fmt.Errorf("write %s: %w", variantPath, err)
+	}
+	prepareErr := sources.Prepare(rootPath, worktree.CacheDir, read.JavaHome)
+	return errors.Join(prepareErr, worktree.StopServer())
 }

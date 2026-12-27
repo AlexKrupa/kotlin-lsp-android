@@ -6,6 +6,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"strings"
 )
 
 // Project is an entry of the initializationOptions.projects list of kotlin-lsp.
@@ -13,6 +14,10 @@ import (
 type Project struct {
 	Type string `json:"type"`
 	Path string `json:"path"`
+	// Env adds variables to the environment of the import. A changed value starts an import.
+	Env map[string]string `json:"env,omitempty"`
+	// JavaHome is the JDK that runs Gradle.
+	JavaHome string `json:"java-home,omitempty"`
 }
 
 // RewriteInitialize adds the projects to an initialize request and sets its root fields to root.
@@ -86,6 +91,26 @@ func InitializeRequest(id int, root string, projects []Project) ([]byte, error) 
 		return nil, fmt.Errorf("encode initialize for %s: %w", root, err)
 	}
 	return RewriteInitialize(body, root, projects)
+}
+
+// kotlin-lsp adds this suffix to the index folder in its initialize response.
+const indexDirSuffix = "/index/kotlin-server"
+
+// IndexDir returns the index folder of the workspace from the initialize response of kotlin-lsp.
+func IndexDir(response []byte) (string, bool) {
+	var message struct {
+		Result struct {
+			Capabilities struct {
+				Experimental struct {
+					IndexDir string `json:"indexDir"`
+				} `json:"experimental"`
+			} `json:"capabilities"`
+		} `json:"result"`
+	}
+	if err := json.Unmarshal(response, &message); err != nil {
+		return "", false
+	}
+	return strings.CutSuffix(message.Result.Capabilities.Experimental.IndexDir, indexDirSuffix)
 }
 
 func decodeObject(raw json.RawMessage, name string) (map[string]json.RawMessage, error) {
