@@ -10,9 +10,12 @@ vim.fn.mkdir(bin_dir, 'p')
 vim.fn.mkdir(project_dir, 'p')
 
 -- A fake proxy and server: it answers `initialize` and `shutdown`, and ignores all other messages.
--- It reads with the event loop, so that SIGTERM ends it with exit code 3, like the proxy after the
--- server stops.
+-- It reads with the event loop, so that SIGUSR1 ends it with exit code 3, like the proxy after the
+-- server stops. Neovim itself handles SIGTERM, and permits no `os.exit` in a callback of the event
+-- loop.
 vim.fn.writefile(vim.split([[
+local exit_code
+
 local function send(id, result)
   local body = vim.json.encode({ jsonrpc = '2.0', id = id, result = result })
   io.write(('Content-Length: %d\r\n\r\n%s'):format(#body, body))
@@ -25,7 +28,7 @@ local function handle(message)
   elseif message.method == 'shutdown' then
     send(message.id, vim.NIL)
   elseif message.method == 'exit' then
-    os.exit(0)
+    exit_code = 0
   end
 end
 
@@ -34,7 +37,8 @@ local stdin = assert(vim.uv.new_pipe())
 stdin:open(0)
 stdin:read_start(function(_, chunk)
   if not chunk then
-    os.exit(0)
+    exit_code = 0
+    return
   end
   received = received .. chunk
   while true do
@@ -51,14 +55,15 @@ stdin:read_start(function(_, chunk)
     received = received:sub(body_end + 1)
   end
 end)
-assert(vim.uv.new_signal()):start('sigterm', function()
-  os.exit(3)
+assert(vim.uv.new_signal()):start('sigusr1', function()
+  exit_code = 3
 end)
-while true do
+while not exit_code do
   vim.wait(60000, function()
-    return false
+    return exit_code ~= nil
   end)
 end
+os.exit(exit_code)
 ]], '\n'), bin_dir .. '/server.lua')
 
 -- A fake `kotlin-lsp`. Like the real binary, `variant set` stops the server, so that each client
@@ -73,7 +78,7 @@ case "$1" in
   ;;
 variant)
   echo "$3" > "$dir/variant"
-  kill $(cat "$dir/servers")
+  kill -USR1 $(cat "$dir/servers")
   : > "$dir/servers"
   ;;
 esac
@@ -123,7 +128,7 @@ vim.notify = function(message, level)
 end
 
 local function crash_server()
-  local result = vim.system({ 'sh', '-c', 'kill $(cat servers) && : > servers' }, { cwd = bin_dir, text = true }):wait()
+  local result = vim.system({ 'sh', '-c', 'kill -USR1 $(cat servers) && : > servers' }, { cwd = bin_dir, text = true }):wait()
   assert(result.code == 0, 'kill failed: ' .. result.stderr)
 end
 
