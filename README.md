@@ -32,11 +32,7 @@ flowchart LR
 - Go and the Xcode command line tools, to build the binary.
 - The `android` CLI on PATH, for the background download of the Android SDK sources.
 
-The Neovim plugin also needs:
-
-- Neovim 0.11 or later, with `zip`, `unzip`, and `rg` on PATH.
-- Java 17 or later, for the model of the `.gradle.kts` files: the JDK of the `java-home` key or of
-  `JAVA_HOME`, or else `java` on PATH.
+The [Neovim plugin](integrations/neovim/README.md#requirements) has more requirements.
 
 ## Install
 
@@ -55,7 +51,7 @@ go build -o ~/.local/wrappers/kotlin-lsp ./cmd/kotlin-lsp-android
 
    ```lua
    {
-     dir = '~/src/kotlin-lsp-android',
+     dir = '~/src/kotlin-lsp-android/integrations/neovim',
      config = function()
        require('kotlin_lsp_android').setup({ executable = vim.fn.expand('~/.local/wrappers/kotlin-lsp') })
      end,
@@ -93,8 +89,8 @@ Set the server command to `~/.local/wrappers/kotlin-lsp`.
 
 ## Use
 
-In Neovim, `:AndroidVariant` shows a picker with the build variants, and `:AndroidVariant <name>` sets
-one.
+In Neovim, [`:AndroidVariant`](integrations/neovim/README.md#build-variants) selects the build
+variant.
 
 In a shell, in the folder of a project:
 
@@ -124,6 +120,7 @@ java-home=/Library/Java/JavaVirtualMachines/zulu-21.jdk/Contents/Home
 - [Usage](docs/usage.md): shared server, variants, warm-up, restart, `.gradle.kts` files
 - [Config](docs/config.md): keys of `.kotlin-lsp.properties`, environment variables
 - [Limits](docs/limits.md): what does not work, and why
+- [Neovim integration](integrations/neovim/README.md): requirements, `:AndroidVariant`
 - [Claude Code integration](integrations/claude-code/README.md): agent instructions, plugin update
 - [Architecture](docs/architecture.md): processes, cache folder, imports, measurements
 - [Development](docs/development.md): code folders, tests

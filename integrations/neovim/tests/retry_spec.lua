@@ -1,7 +1,7 @@
--- Run from the repo root: nvim --clean --headless -l tests/retry_spec.lua
-local repo_root = vim.fs.dirname(vim.fs.dirname(vim.fn.fnamemodify(debug.getinfo(1, 'S').source:sub(2), ':p')))
-vim.opt.runtimepath:prepend(repo_root)
-package.path = repo_root .. '/lua/?.lua;' .. repo_root .. '/lua/?/init.lua;' .. package.path
+-- Run from the repo root: nvim --clean --headless -l integrations/neovim/tests/retry_spec.lua
+local plugin_root = vim.fs.dirname(vim.fs.dirname(vim.fn.fnamemodify(debug.getinfo(1, 'S').source:sub(2), ':p')))
+vim.opt.runtimepath:prepend(plugin_root)
+package.path = plugin_root .. '/lua/?.lua;' .. plugin_root .. '/lua/?/init.lua;' .. package.path
 
 local work_dir = vim.fn.resolve(vim.fn.tempname())
 vim.env.KOTLIN_LSP_CACHE = work_dir .. '/cache'
@@ -18,7 +18,7 @@ vim.env.FAKE_SOURCE_URI = vim.uri_from_fname(source_path)
 local executable = work_dir .. '/kotlin-lsp'
 vim.fn.writefile({
   '#!/bin/sh',
-  ('exec nvim --clean --headless -l %s/tests/fake_kotlin_lsp.lua'):format(repo_root),
+  ('exec nvim --clean --headless -l %s/tests/fake_kotlin_lsp.lua'):format(plugin_root),
 }, executable)
 vim.fn.setfperm(executable, 'rwx------')
 

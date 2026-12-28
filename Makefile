@@ -9,7 +9,7 @@ test:
 	go test -race ./...
 
 test-lua:
-	for spec in tests/*_spec.lua; do nvim --clean --headless -l $$spec || exit 1; done
+	for spec in integrations/neovim/tests/*_spec.lua; do nvim --clean --headless -l $$spec || exit 1; done
 
 # Needs ANDROID_HOME.
 test-gradle:

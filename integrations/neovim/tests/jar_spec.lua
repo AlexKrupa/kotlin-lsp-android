@@ -1,7 +1,7 @@
--- Run from the repo root: nvim --clean --headless -l tests/jar_spec.lua
-local repo_root = vim.fs.dirname(vim.fs.dirname(vim.fn.fnamemodify(debug.getinfo(1, 'S').source:sub(2), ':p')))
-vim.opt.runtimepath:prepend(repo_root)
-package.path = repo_root .. '/lua/?.lua;' .. repo_root .. '/lua/?/init.lua;' .. package.path
+-- Run from the repo root: nvim --clean --headless -l integrations/neovim/tests/jar_spec.lua
+local plugin_root = vim.fs.dirname(vim.fs.dirname(vim.fn.fnamemodify(debug.getinfo(1, 'S').source:sub(2), ':p')))
+vim.opt.runtimepath:prepend(plugin_root)
+package.path = plugin_root .. '/lua/?.lua;' .. plugin_root .. '/lua/?/init.lua;' .. package.path
 
 local work_dir = vim.fn.tempname()
 vim.fn.mkdir(work_dir .. '/a', 'p')

@@ -1,7 +1,7 @@
--- Run from the repo root: nvim --clean --headless -l tests/script_model_spec.lua
-local repo_root = vim.fs.dirname(vim.fs.dirname(vim.fn.fnamemodify(debug.getinfo(1, 'S').source:sub(2), ':p')))
-vim.opt.runtimepath:prepend(repo_root)
-package.path = repo_root .. '/lua/?.lua;' .. repo_root .. '/lua/?/init.lua;' .. package.path
+-- Run from the repo root: nvim --clean --headless -l integrations/neovim/tests/script_model_spec.lua
+local plugin_root = vim.fs.dirname(vim.fs.dirname(vim.fn.fnamemodify(debug.getinfo(1, 'S').source:sub(2), ':p')))
+vim.opt.runtimepath:prepend(plugin_root)
+package.path = plugin_root .. '/lua/?.lua;' .. plugin_root .. '/lua/?/init.lua;' .. package.path
 
 -- Not resolved on purpose: on macOS, the temporary folder is a symlink (`/var` to `/private/var`).
 local work_dir = vim.fn.tempname()

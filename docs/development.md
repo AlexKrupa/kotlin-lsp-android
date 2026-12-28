@@ -19,8 +19,8 @@
 | `internal/rclass/` | `R.java` files from Android resources |
 | `internal/realserver/` | Test with the real kotlin-lsp server |
 | `gradle/` | Init script and Tooling API client, embedded in the binary |
-| `lua/kotlin_lsp_android/` | Neovim plugin |
-| `integrations/` | Claude Code marketplace and plugin |
+| `integrations/neovim/` | Neovim plugin and its tests |
+| `integrations/claude-code/`, `integrations/.claude-plugin/` | Claude Code plugin and marketplace |
 
 ## Tests
 

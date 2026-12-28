@@ -1,7 +1,7 @@
--- Run from the repo root: nvim --clean --headless -l tests/start_spec.lua
-local repo_root = vim.fs.dirname(vim.fs.dirname(vim.fn.fnamemodify(debug.getinfo(1, 'S').source:sub(2), ':p')))
-vim.opt.runtimepath:prepend(repo_root)
-package.path = repo_root .. '/lua/?.lua;' .. repo_root .. '/lua/?/init.lua;' .. package.path
+-- Run from the repo root: nvim --clean --headless -l integrations/neovim/tests/start_spec.lua
+local plugin_root = vim.fs.dirname(vim.fs.dirname(vim.fn.fnamemodify(debug.getinfo(1, 'S').source:sub(2), ':p')))
+vim.opt.runtimepath:prepend(plugin_root)
+package.path = plugin_root .. '/lua/?.lua;' .. plugin_root .. '/lua/?/init.lua;' .. package.path
 
 local work_dir = vim.fn.resolve(vim.fn.tempname())
 local project_dir = work_dir .. '/project'
@@ -45,7 +45,7 @@ local script_model_calls = work_dir .. '/script-model-calls'
 plugin.setup({ executable = write_executable({
   '#!/bin/sh',
   ('[ "$1" = script-model ] && { echo run >> %s; exit 0; }'):format(script_model_calls),
-  ('exec nvim --clean --headless -l %s/tests/fake_kotlin_lsp.lua'):format(repo_root),
+  ('exec nvim --clean --headless -l %s/tests/fake_kotlin_lsp.lua'):format(plugin_root),
 }) })
 local kinds_at_init
 local client_id = assert(vim.lsp.start({

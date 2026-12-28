@@ -1,6 +1,6 @@
--- Run from the repo root: nvim --clean --headless -l tests/root_spec.lua
-local repo_root = vim.fs.dirname(vim.fs.dirname(vim.fn.fnamemodify(debug.getinfo(1, 'S').source:sub(2), ':p')))
-package.path = repo_root .. '/lua/?.lua;' .. repo_root .. '/lua/?/init.lua;' .. package.path
+-- Run from the repo root: nvim --clean --headless -l integrations/neovim/tests/root_spec.lua
+local plugin_root = vim.fs.dirname(vim.fs.dirname(vim.fn.fnamemodify(debug.getinfo(1, 'S').source:sub(2), ':p')))
+package.path = plugin_root .. '/lua/?.lua;' .. plugin_root .. '/lua/?/init.lua;' .. package.path
 
 local plugin = require 'kotlin_lsp_android'
 local work_dir = vim.fn.resolve(vim.fn.tempname())
