@@ -1,26 +1,26 @@
 # kotlin-lsp-android
 
-`kotlin-lsp-android` helps Kotlin and Android projects in Neovim. It also has a plugin for
-Claude Code.
-
-- A jump from project code into an Android library, the Android SDK, or the Gradle API opens the
-  source file, not a `.class` stub.
-- A new Android resource shows in `R` without a build, and a jump from its name opens the XML.
-- Dynamic feature and test modules work like app modules.
-- Go to definition, hover, and references also work in `.gradle.kts` files.
-- You can select the Android build variant.
-
-The repo only works around kotlin-lsp. It does not fix or patch it.
+A proxy for [kotlin-lsp](https://github.com/Kotlin/kotlin-lsp), the Kotlin language server from
+JetBrains, that adds Android support.
 
 ```mermaid
 flowchart LR
-  neovim["Neovim plugin"] --> binary["kotlin-lsp-android binary"]
-  claude["Claude Code plugin"] --> binary
-  other["Other LSP client"] --> binary
-  binary --> server["kotlin-lsp server, one for each git repo"]
+  neovim["Neovim"] --> proxy["kotlin-lsp-android"]
+  claude["Claude Code"] --> proxy
+  other["Other LSP clients"] --> proxy
+  proxy --> server["kotlin-lsp"]
 ```
 
-The binary is installed on PATH as `kotlin-lsp`. LSP clients start it with no change.
+## Features
+
+- Go to definition opens the sources of libraries, the Android SDK, and the Gradle API, not `.class`
+  stubs
+- New Android resources show in `R` without a build
+- Go to definition on an `R` name opens the XML
+- Dynamic feature and test modules
+- Selection of the build variant
+- One shared server for all worktrees of a git repo
+- Go to definition, references, and hover in `.gradle.kts` files (Neovim only)
 
 ## Requirements
 
@@ -29,9 +29,12 @@ The binary is installed on PATH as `kotlin-lsp`. LSP clients start it with no ch
 - Gradle 9 or later in the projects. With an older Gradle, the projects get no library sources, no
   `R` updates, and no support for dynamic feature and test modules.
 - A Gradle wrapper (`gradlew`) in each project root.
-- Neovim 0.11 or later, with `zip`, `unzip`, and `rg` on PATH.
 - Go and the Xcode command line tools, to build the binary.
 - The `android` CLI on PATH, for the background download of the Android SDK sources.
+
+The Neovim plugin also needs:
+
+- Neovim 0.11 or later, with `zip`, `unzip`, and `rg` on PATH.
 - Java 17 or later, for the model of the `.gradle.kts` files: the JDK of the `java-home` key or of
   `JAVA_HOME`, or else `java` on PATH.
 
@@ -83,6 +86,10 @@ go build -o ~/.local/wrappers/kotlin-lsp ./cmd/kotlin-lsp-android
 Agents often use grep for Kotlin symbols. The
 [Claude Code integration](integrations/claude-code/README.md#agent-instructions) has a rule for the
 instructions of your projects that tells them to use the `LSP` tool.
+
+### Other clients
+
+Set the server command to `~/.local/wrappers/kotlin-lsp`.
 
 ## Use
 
