@@ -1,8 +1,8 @@
 # Neovim integration
 
 A Neovim plugin for the `kotlin_lsp` client. It opens library sources, looks up names in
-`.gradle.kts` files, and selects the build variant. The [README](../../README.md#neovim) has the
-install steps.
+`.gradle.kts` files, and selects the build variant. To install it, see the
+[README](../../README.md#neovim).
 
 ## Requirements
 
@@ -14,5 +14,5 @@ The plugin needs these in addition to the [main requirements](../../README.md#re
 
 ## Build variants
 
-`:AndroidVariant` shows a picker with the build variants, and `:AndroidVariant <name>` sets one.
-[Usage](../../docs/usage.md#variants) has the details.
+`:AndroidVariant` shows a picker with the build variants, and `:AndroidVariant <name>` sets one. For
+details, see [Usage](../../docs/usage.md#variants).

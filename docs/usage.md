@@ -81,6 +81,6 @@ shows an error with the lost feature, the API, the version, and the cause.
 ## Gradle scripts
 
 kotlin-lsp does not analyze `.gradle.kts` files
-([LSP-2174](https://youtrack.jetbrains.com/issue/LSP-2174)). In these files, the Neovim plugin answers
-go to definition, hover, and references with a name lookup. [Limits](limits.md#gradle-scripts) has the
-differences from a compiler resolution.
+([LSP-2174](https://youtrack.jetbrains.com/issue/LSP-2174)). In these files, the Neovim plugin
+answers go to definition, hover, and references with a name lookup. For the differences from a
+compiler resolution, see [Limits](limits.md#gradle-scripts).

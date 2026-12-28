@@ -24,15 +24,15 @@ flowchart LR
 
 ## Requirements
 
-- The `kotlin-lsp` server from Homebrew. [docs/config.md](docs/config.md#environment-variables) tells
-  how to use another one.
+- The `kotlin-lsp` server from Homebrew. To use another one, see
+  [Environment variables](docs/config.md#environment-variables).
 - Gradle 9 or later in the projects. With an older Gradle, the projects get no library sources, no
   `R` updates, and no support for dynamic feature and test modules.
 - A Gradle wrapper (`gradlew`) in each project root.
 - Go and the Xcode command line tools, to build the binary.
 - The `android` CLI on PATH, for the background download of the Android SDK sources.
 
-The [Neovim plugin](integrations/neovim/README.md#requirements) has more requirements.
+For the Neovim plugin, see also its [requirements](integrations/neovim/README.md#requirements).
 
 ## Install
 
@@ -79,9 +79,8 @@ go build -o ~/.local/wrappers/kotlin-lsp ./cmd/kotlin-lsp-android
 2. Keep `kotlin-lsp@claude-plugins-official` disabled. With both plugins, Claude Code has two
    servers for Kotlin files.
 
-Agents often use grep for Kotlin symbols. The
-[Claude Code integration](integrations/claude-code/README.md#agent-instructions) has a rule for the
-instructions of your projects that tells them to use the `LSP` tool.
+Agents often use grep for Kotlin symbols. To make them use the `LSP` tool, add the rule in
+[Agent instructions](integrations/claude-code/README.md#agent-instructions) to your projects.
 
 ### Other clients
 
@@ -102,7 +101,7 @@ kotlin-lsp restart             # Stop all servers, for example after an update
 ```
 
 In a new clone, open a Kotlin file in the editor first and wait for the import. Before that,
-`variant` fails and `warmup` does nothing. [Usage](docs/usage.md) has the details.
+`variant` fails and `warmup` does nothing. For details, see [Usage](docs/usage.md).
 
 ## Configure
 
@@ -113,7 +112,7 @@ heap=6g
 java-home=/Library/Java/JavaVirtualMachines/zulu-21.jdk/Contents/Home
 ```
 
-[docs/config.md](docs/config.md) has all keys and the environment variables.
+For all keys and the environment variables, see [Config](docs/config.md).
 
 ## Docs
 

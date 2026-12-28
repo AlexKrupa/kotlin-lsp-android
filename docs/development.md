@@ -1,6 +1,6 @@
 # Development
 
-[Architecture](architecture.md) has the processes, the cache folder, and measurements.
+For the processes, the cache folder, and measurements, see [Architecture](architecture.md).
 
 ## Code
 

@@ -1,7 +1,7 @@
 # Claude Code integration
 
 A Claude Code plugin that starts `kotlin-lsp` for `.kt` and `.kts` files, with the same entry as the
-official `kotlin-lsp` plugin. The [README](../../README.md#claude-code) has the install steps.
+official `kotlin-lsp` plugin. To install it, see the [README](../../README.md#claude-code).
 
 ## Update
 
