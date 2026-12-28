@@ -92,7 +92,7 @@ Set the server command to `~/.local/wrappers/kotlin-lsp`.
 In Neovim, [`:AndroidVariant`](integrations/neovim/README.md#build-variants) selects the build
 variant.
 
-In a shell, in the folder of a project:
+In the folder of a project:
 
 ```sh
 kotlin-lsp variant list        # The variants of the project
