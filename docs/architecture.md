@@ -27,8 +27,8 @@ flowchart LR
 | Seed | At the first start of a new linked worktree, copies the cache folder of the main worktree and replaces its paths. The index comes from the main worktree too, see [Index of a new worktree](#index-of-a-new-worktree). |
 | `variant set` | Saves the variant and starts the separate Gradle run. If the server in `<key>/server` still runs, it then connects a short client with the new variant. kotlin-lsp starts an import when the settings in `initialize` change, and all clients of the root get its result. The short client compares its settings with `<key>/settings`. If they are different, it waits for the end of the import and of its indexing. With no such server, no client starts. |
 | Gradle run | Runs the init script `gradle/lsp-library-sources.gradle`: before the first client of a worktree connects, at `variant set`, and in each server import. The separate run holds the lock of the root and uses its own copy of the script. It writes the library sources, the variants, the list of the resource folders, and the `R` classes of the libraries. In the server import, it gives each Android module a `compileKotlin` task with the Kotlin compiler options of the selected variant, and makes kotlin-lsp also read the dynamic feature and test modules. |
-| Watch process | Stops the server after the `idle-stop` time with no client, 1 hour by default. Stops it within a minute if no client is connected and none of its worktrees exists. While the server runs, removes the cache folder and the index of a deleted worktree at the second check in a row with no client of it. The checks are 1 minute apart, because the server closes the index files a moment after the disconnect. Writes the init script again when a kernel event (`kqueue`) reports a change of the server folder, because kotlin-lsp deletes the script after each import. Updates `R.java` after a change of a resource or of `modules.json`. Removes the caches of roots that no longer exist, and the server folders with no root. |
-| Neovim plugin | Starts the client again after the server closes the connection, moves library locations to sources, and does the name lookup in `.gradle.kts` files. |
+| Watch process | Stops the server after the `idle-stop` time with no client, 1 hour by default. Stops it within a minute if no client is connected and none of its worktrees exists. Writes the init script again when a kernel event (`kqueue`) reports a change of the server folder, because kotlin-lsp deletes the script after each import. Updates `R.java` after a change of a resource or of `modules.json`. Removes old caches, see [Removal of old caches](#removal-of-old-caches). |
+| Neovim plugin | Starts the client again after the server closes the connection, opens `jar:` buffers, moves library locations to sources, and does the name lookup in `.gradle.kts` files. The lookup uses the Gradle script model, which the plugin writes with `kotlin-lsp script-model` after each import. |
 | Claude Code plugin | Starts the proxy for `.kt` and `.kts` files. |
 
 ## Cache folder
@@ -99,10 +99,6 @@ folder, which kotlin-lsp builds from the start. The `initialize` response has th
 
 kotlin-lsp never answers `initialize` if another process has the index of the root open.
 
-The cleanup of stale caches also removes each folder of `workspaces` that no cache folder has in its
-`index` file. It waits up to 30 seconds in two cases, then skips this step: a client holds
-`starts.lock`, or a running server opened a root that has no `index` file.
-
 ### Index of a new worktree
 
 A linked worktree with no index gets the index of the main worktree in one of two ways:
@@ -115,13 +111,42 @@ A linked worktree with no index gets the index of the main worktree in one of tw
   fills the folder with an APFS clone of the main index. If the server then exits before it listens,
   the proxy deletes the clone and starts the server again.
 
+### Removal of old caches
+
+The watch process removes caches at these times:
+
+- At its start and its end: the cache folder and the index of each root that no longer exists, and the
+  server folders with no root.
+- At its start: each folder of `workspaces` that no cache folder has in its `index` file. It waits up
+  to 30 seconds in two cases, then skips this step: a client holds `starts.lock`, or a running server
+  opened a root that has no `index` file. If `KOTLIN_LSP_CACHE` is set, it always skips
+  this step.
+- While the server runs: the cache folder and the index of a deleted worktree, for example after
+  `git worktree remove`. This is at the second check in a row with no client of the worktree, so within
+  two minutes after its last client exits. The checks are 1 minute apart, because the server closes
+  the index files a moment after the disconnect. The server keeps running for the other worktrees.
+
 ### Older cache folders
 
 An older version of the binary kept the files of the server in `<key>/`. The file `<key>/server.log`
 marks such a folder. The next client stops the old server and saves the index folder from the log.
 Then it deletes the old files.
 
+A cache folder with no `root` file is from a much older version and stays. If its server does not run,
+you can delete it by hand.
+
+## Kotlin compiler options
+
+kotlin-lsp reads the Kotlin compiler options of a module, for example the opt-ins, only from the
+Gradle task `compileKotlin`. An Android module has no task with this name. Thus the init script
+gives each Android module a `compileKotlin` task with the options of the `compile<Variant>Kotlin`
+task of the selected variant. The server then knows the opt-ins of `optIn` and of `-opt-in` in
+`freeCompilerArgs`.
+
 ## Automatic imports
+
+kotlin-lsp runs a full import when the first client of a worktree connects, also when it loads the
+workspace model from its cache.
 
 kotlin-lsp has two import targets for each root: the Gradle root and the `json` project in
 `library-sources`. It watches the build scripts of each target and imports a target again after a

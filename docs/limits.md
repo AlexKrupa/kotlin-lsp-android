@@ -1,0 +1,41 @@
+# Limits
+
+## Variants and resources
+
+- One variant for the whole build. `kotlin-lsp` reads one variant name. Each module cannot have a
+  different variant.
+- A new resource that a Gradle plugin generates shows only after a build.
+- With `android.nonTransitiveRClass=false`, the `R` names from dependencies are errors in the editor.
+
+## Gradle scripts
+
+- In `.gradle.kts` files, the navigation is a name lookup, not a compiler resolution. A jump can
+  give more than one declaration, for example all overloads. A name in a block with no known
+  receiver type goes to the implicit imports, the Kotlin DSL API, and `workspace/symbol`.
+- The references from `.gradle.kts` files contain only the uses that go to the same declaration. A
+  use that goes to an override of the declaration is not in the list.
+- Neovim does not respond during a lookup in a `.gradle.kts` file. In
+  [nowinandroid](https://github.com/android/nowinandroid), the first lookup in a Neovim session
+  takes about 1 s: it reads the package lists of the jars and the package of each source file. A
+  next lookup takes less than 0.1 s. The references do one lookup for each match of the name, for
+  example 1.8 s for the 31 matches of `namespace`.
+
+## Environment of the server
+
+- Without a `java-home` key, two clients of one worktree can have a different `JAVA_HOME`, for example
+  Neovim and Claude Code. Each connection with another `JAVA_HOME` than the last one then starts a
+  full import. Set `java-home` to prevent this.
+- The server and its imports have the environment variables of the client that started the server, for
+  example `ANDROID_HOME` or `ORG_GRADLE_PROJECT_*`. Only `JAVA_HOME` is separate for each worktree. If
+  another worktree needs other values, set `shared-server=false` in it.
+
+## Imports and file events
+
+- After a change of the time of a build script, kotlin-lsp starts a full import, also with the
+  same content. Examples are `sed -i` on all files or a `git checkout`. After an automatic import,
+  the next burst of file writes, for example a mass edit, can start one more import. The binary
+  cannot change this. [Automatic imports](architecture.md#automatic-imports) has the details.
+- macOS allows 1024 file event (FSEvents) clients for the whole system. If all are in use, the
+  server cannot watch files and answers no request. Then the client shows the error
+  `the server cannot watch files`, and the binary stops the server. A common cause is many
+  `git fsmonitor--daemon` processes. `pgrep -fl fsmonitor--daemon` lists them.
