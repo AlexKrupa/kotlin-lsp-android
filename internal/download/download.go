@@ -174,7 +174,7 @@ func gradleSources(sourcesDir, version string) error {
 	return nil
 }
 
-// get returns the body of url. The caller closes it.
+// The caller of get closes the body.
 func get(url string) (io.ReadCloser, error) {
 	response, err := client.Get(url)
 	if err != nil {

@@ -114,8 +114,7 @@ func (worktree *Worktree) lockServer(read properties.Properties) (serverDir stri
 	}
 }
 
-// Connect connects a client to the server of the worktree. If the server does not run, Connect
-// starts it.
+// Connect starts the server if it does not run.
 func (worktree *Worktree) Connect(read properties.Properties) (*Client, error) {
 	starts, err := lockServerStarts(root.CacheRoot(), syscall.LOCK_SH)
 	if err != nil {
@@ -289,7 +288,6 @@ func (client *Client) ImportStarted() {
 	client.gradleStarted = true
 }
 
-// ImportCancelled takes the end of an import with no result.
 func (client *Client) ImportCancelled() {
 	client.gradleStarted = false
 }

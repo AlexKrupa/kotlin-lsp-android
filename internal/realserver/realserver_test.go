@@ -904,7 +904,6 @@ func (client *client) answer(t *testing.T, received message) {
 	}
 }
 
-// skipMessages drops the messages that are already here.
 func (client *client) skipMessages(t *testing.T) {
 	t.Helper()
 	for {
@@ -928,7 +927,6 @@ func (client *client) waitForReady(t *testing.T) {
 	})
 }
 
-// waitForImport waits for the end of a Gradle import.
 func (client *client) waitForImport(t *testing.T) message {
 	t.Helper()
 	return client.waitFor(t, "end of a Gradle import", func(message message) bool {

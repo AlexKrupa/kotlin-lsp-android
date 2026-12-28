@@ -103,7 +103,6 @@ func connectClient(t *testing.T, rootPath string) *Client {
 	return client
 }
 
-// exchange sends a message to the server and returns the next message of the server.
 func exchange(t *testing.T, client *Client, message string) string {
 	t.Helper()
 	if err := lsp.WriteMessage(client, []byte(message)); err != nil {

@@ -53,7 +53,6 @@ class LibrarySourcesTest : FixtureBuildTest() {
         return home
     }
 
-    /** [entries] maps entry names to their text. */
     private fun writeJar(file: File, entries: Map<String, String> = emptyMap()) {
         file.parentFile.mkdirs()
         JarOutputStream(file.outputStream()).use { jar ->

@@ -108,7 +108,6 @@ func (session *session) waitForReady() error {
 	}
 }
 
-// poll calls done after each interval, until it returns true or an error.
 func (session *session) poll(done func() (bool, error)) error {
 	for {
 		select {

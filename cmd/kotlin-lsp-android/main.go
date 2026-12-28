@@ -154,7 +154,6 @@ func runWarmup() error {
 	return warmup.Run(client, workspace)
 }
 
-// connect returns a client of the server and the content of its initialize request.
 func connect(rootPath string) (*server.Client, lsp.Workspace, error) {
 	read, err := properties.Read(rootPath)
 	if err != nil {
