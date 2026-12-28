@@ -39,8 +39,8 @@ The [Neovim plugin](integrations/neovim/README.md#requirements) has more require
 Build the binary as `kotlin-lsp`, in a folder that is on PATH before `/opt/homebrew/bin`:
 
 ```sh
-git clone https://github.com/AlexKrupa/kotlin-lsp-android.git ~/src/kotlin-lsp-android
-cd ~/src/kotlin-lsp-android
+git clone https://github.com/AlexKrupa/kotlin-lsp-android.git
+cd kotlin-lsp-android
 go build -o ~/.local/wrappers/kotlin-lsp ./cmd/kotlin-lsp-android
 ```
 
@@ -51,7 +51,7 @@ go build -o ~/.local/wrappers/kotlin-lsp ./cmd/kotlin-lsp-android
 
    ```lua
    {
-     dir = '~/src/kotlin-lsp-android/integrations/neovim',
+     dir = '/path/to/kotlin-lsp-android/integrations/neovim',
      config = function()
        require('kotlin_lsp_android').setup({ executable = vim.fn.expand('~/.local/wrappers/kotlin-lsp') })
      end,
@@ -72,7 +72,7 @@ go build -o ~/.local/wrappers/kotlin-lsp ./cmd/kotlin-lsp-android
 1. Add the marketplace and install the plugin:
 
    ```sh
-   claude plugin marketplace add ~/src/kotlin-lsp-android/integrations
+   claude plugin marketplace add /path/to/kotlin-lsp-android/integrations
    claude plugin install kotlin-lsp-android@kotlin-lsp-android
    ```
 
