@@ -14,10 +14,10 @@ The repo only works around kotlin-lsp. It does not fix or patch it.
 
 ```mermaid
 flowchart LR
-  neovim["Neovim plugin"] -->|"LSP"| binary["kotlin-lsp-android binary"]
-  claude["Claude Code plugin"] -->|"LSP"| binary
-  other["Other LSP client"] -->|"LSP"| binary
-  binary -->|"LSP"| server["kotlin-lsp server, one for each git repo"]
+  neovim["Neovim plugin"] --> binary["kotlin-lsp-android binary"]
+  claude["Claude Code plugin"] --> binary
+  other["Other LSP client"] --> binary
+  binary --> server["kotlin-lsp server, one for each git repo"]
 ```
 
 The binary is installed on PATH as `kotlin-lsp`. LSP clients start it with no change.
