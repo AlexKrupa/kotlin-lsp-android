@@ -24,6 +24,17 @@
   next lookup takes less than 0.1 s. The references do one lookup for each match of the name, for
   example 1.8 s for the 31 matches of `namespace`.
 
+## Searches of the whole project
+
+- The references, rename, implementations, workspace symbols, incoming calls, and subtypes wait until
+  the index has the latest file changes. The first search after a connect also waits for the import.
+  In the 10 times larger nowinandroid of `bench/scale.py`, this takes about 30 s, or 55 s if two
+  worktrees import at the same time. A later search waits less than 0.1 s. For details, see
+  [Wait for the index](architecture.md#wait-for-the-index).
+- If the index is not ready after 60 s, the search returns an error. Try it again later.
+- In the first seconds after a connect, a lookup of a name in a `.gradle.kts` file can block Neovim for
+  10 s and find nothing.
+
 ## Environment of the server
 
 - Without a `java-home` key, two clients of one worktree can have a different `JAVA_HOME`, for example

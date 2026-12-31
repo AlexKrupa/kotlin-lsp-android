@@ -222,6 +222,23 @@ func TestRealServer(t *testing.T) {
 	project := newProject(t)
 	project.warmUp(t)
 
+	// The warm-up client has disconnected.
+	t.Run("finds a use that a file got with no connected client", func(t *testing.T) {
+		content := project.read(t, mainTestPath)
+		project.write(t, mainTestPath, content+"fun libUse() = com.example.lib.withOptIn()\n")
+		client := project.connect(t)
+		client.open(t, libPath)
+
+		uses := client.references(t, libPath, "withOptIn")
+
+		if !slices.ContainsFunc(uses, func(use location) bool { return use.URI == client.uri(mainTestPath) }) {
+			t.Errorf("references = %v, want a use in %s", uses, mainTestPath)
+		}
+		client.stdin.Close()
+		client.waitForExit()
+		project.write(t, mainTestPath, content)
+	})
+
 	editor := project.connect(t)
 	for _, path := range []string{mainPath, mainTestPath, androidTestPath, libPath, dynamicPath, dynamicTestPath, dynamicAndroidTestPath, e2ePath} {
 		editor.open(t, path)
@@ -1023,21 +1040,39 @@ func (client *client) definitions(t *testing.T, path, text string) []location {
 
 func (client *client) definitionsIn(t *testing.T, path, content, text string) []location {
 	t.Helper()
+	return client.locations(t, "textDocument/definition", client.position(t, path, content, text))
+}
+
+func (client *client) references(t *testing.T, path, text string) []location {
+	t.Helper()
+	params := client.position(t, path, client.project.read(t, path), text)
+	params["context"] = map[string]any{"includeDeclaration": false}
+	return client.locations(t, "textDocument/references", params)
+}
+
+// position returns the request parameters for the start of the last match of text.
+func (client *client) position(t *testing.T, path, content, text string) map[string]any {
+	t.Helper()
 	offset := strings.LastIndex(content, text)
 	if offset < 0 {
 		t.Fatalf("%s has no text %q", path, text)
 	}
 	before := content[:offset]
-	result := client.request(t, "textDocument/definition", map[string]any{
+	return map[string]any{
 		"textDocument": map[string]any{"uri": client.uri(path)},
 		"position": map[string]any{
 			"line":      strings.Count(before, "\n"),
 			"character": offset - strings.LastIndex(before, "\n") - 1,
 		},
-	})
+	}
+}
+
+func (client *client) locations(t *testing.T, method string, params map[string]any) []location {
+	t.Helper()
+	result := client.request(t, method, params)
 	var locations []location
 	if err := json.Unmarshal(result, &locations); err != nil {
-		t.Fatalf("definition of %q in %s = %s: %v", text, path, result, err)
+		t.Fatalf("%s of %v = %s: %v", method, params, result, err)
 	}
 	return locations
 }

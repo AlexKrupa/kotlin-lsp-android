@@ -22,7 +22,7 @@ flowchart LR
 
 | Process | Work |
 | --- | --- |
-| Proxy | Finds the root and copies the LSP messages. It adds the projects to `initialize` and sets `rootPath`, `rootUri`, and `workspaceFolders` to the root, so that all clients of the root share one index folder. It also adds the settings of the root to `initialize`: the cache folder, the variant, a hash of the variant selection, `all-variants`, and the JDK. It saves the result of each import that the server reports, and shows the problems of the last import once. After an import, it gives the new libraries to the server, see [New libraries](#new-libraries). If the import found an old variant selection, it selects the variants again, see [Variant selection](#variant-selection). It replaces locations in `R.java` with the XML. At the `initialize` response, it saves the index folder and reads `server.log` for a file watcher failure. After a failure, it stops the server and sends the error to the client. If no server runs, it starts one. The Gradle run of a worktree is before this start, so the clients of other worktrees do not wait for it. After a failed import, it starts the next import. |
+| Proxy | Finds the root and copies the LSP messages. It adds the projects to `initialize` and sets `rootPath`, `rootUri`, and `workspaceFolders` to the root, so that all clients of the root share one index folder. It also adds the settings of the root to `initialize`: the cache folder, the variant, a hash of the variant selection, `all-variants`, and the JDK. It saves the result of each import that the server reports, and shows the problems of the last import once. After an import, it gives the new libraries to the server, see [New libraries](#new-libraries). If the import found an old variant selection, it selects the variants again, see [Variant selection](#variant-selection). It replaces locations in `R.java` with the XML. It holds searches of the whole project until the index is ready, see [Wait for the index](#wait-for-the-index). At the `initialize` response, it saves the index folder and reads `server.log` for a file watcher failure. After a failure, it stops the server and sends the error to the client. If no server runs, it starts one. The Gradle run of a worktree is before this start, so the clients of other worktrees do not wait for it. After a failed import, it starts the next import. |
 | kotlin-lsp server | Analyzes the Kotlin code. It opens the workspace of a worktree at its first client and closes it, with its index, after the last one. Its environment is from the client that started it, without the cache folder, the variant, and the JDK of the root. It reads the library sources from `workspace.json`. It runs with `MallocLargeCache=0`, so that macOS does not keep the large memory blocks that the server frees. |
 | Seed | At the first start of a new linked worktree, copies the cache folder of the main worktree and replaces its paths. The index comes from the main worktree too, see [Index of a new worktree](#index-of-a-new-worktree). |
 | `variant set` | Saves the variant and starts the separate Gradle run. If the server in `<key>/server` still runs, it then connects a short client with the new variant. kotlin-lsp starts an import when the settings in `initialize` change, and all clients of the root get its result. The short client compares its settings with `<key>/settings`. If they are different, it waits for the end of the import and of its indexing. With no such server, no client starts. |
@@ -101,6 +101,26 @@ folder, which kotlin-lsp builds from the start. The `initialize` response has th
 `capabilities.experimental.indexDir`, with the suffix `/index/kotlin-server`.
 
 kotlin-lsp never answers `initialize` if another process has the index of the root open.
+
+### Wait for the index
+
+After the first client of a worktree connects, kotlin-lsp 271.6135.0 answers requests from its saved
+index before it compares the index with the files. For files that changed with no connected client, a
+search of the whole project then gives old results, with no error. The same can occur for a short time
+after a file change in a running session.
+
+The proxy works around this in `internal/proxy/staleindex.go`. It holds each search and first sends
+the server command `wait-for-highwatermark`. The server answers when all earlier file changes are in the
+index. Then the proxy sends the search. All other messages pass at once.
+
+| Event during the wait | Result |
+| --- | --- |
+| No answer after 60 s | The client gets the error `RequestFailed` |
+| The client cancels the search | The client gets the error `RequestCancelled` |
+| The document of the search changes or opens again | The client gets the error `ContentModified`, because the position can now point to another symbol |
+| The command fails | The proxy sends the search |
+
+If the server does not list the command in its `initialize` response, the proxy holds no search.
 
 ### Index of a new worktree
 

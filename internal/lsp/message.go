@@ -24,6 +24,18 @@ func WriteErrorMessage(w io.Writer, text string) error {
 	return WriteMessage(w, body)
 }
 
+func WriteErrorResponse(w io.Writer, id json.RawMessage, code int, text string) error {
+	body, err := json.Marshal(map[string]any{
+		"jsonrpc": "2.0",
+		"id":      id,
+		"error":   map[string]any{"code": code, "message": text},
+	})
+	if err != nil {
+		return fmt.Errorf("encode error response %q: %w", text, err)
+	}
+	return WriteMessage(w, body)
+}
+
 const progressMethod = "$/progress"
 
 // kotlin-lsp sends these notifications only to the client of the workspace that is connected for the
