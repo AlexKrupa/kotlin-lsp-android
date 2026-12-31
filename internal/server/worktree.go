@@ -19,6 +19,7 @@ import (
 	"github.com/AlexKrupa/kotlin-lsp-android/internal/lsp"
 	"github.com/AlexKrupa/kotlin-lsp-android/internal/properties"
 	"github.com/AlexKrupa/kotlin-lsp-android/internal/root"
+	"github.com/AlexKrupa/kotlin-lsp-android/internal/sources"
 )
 
 // The records in the cache folder of a worktree.
@@ -70,12 +71,25 @@ func OpenWorktree(rootPath string) (*Worktree, error) {
 	if err != nil {
 		return nil, err
 	}
-	err = errors.Join(writeRecord(cacheDir, rootFileName, rootPath), migrateLegacy(cacheDir))
+	err = errors.Join(writeRecord(cacheDir, rootFileName, rootPath), migrateLegacy(cacheDir), useNewLibraries(cacheDir))
 	if err != nil {
 		lock.Close()
 		return nil, err
 	}
 	return &Worktree{Root: rootPath, CacheDir: cacheDir, lock: lock}, nil
+}
+
+// useNewLibraries does nothing for a worktree with a client, because an import can run.
+func useNewLibraries(cacheDir string) error {
+	clients, err := lockClients(cacheDir, syscall.LOCK_EX|syscall.LOCK_NB)
+	if errors.Is(err, syscall.EWOULDBLOCK) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	defer clients.Close()
+	return sources.UseNextWorkspace(cacheDir)
 }
 
 func (worktree *Worktree) Close() error {
@@ -176,6 +190,7 @@ type Client struct {
 	gradleStarted bool
 	// The time of last-import before the next import.
 	lastScriptEnd time.Time
+	activity      activity
 	// The end of the last import whose problems the client read, or the start of the first client.
 	lastImportEnd   time.Time
 	serverClients   *os.File
@@ -286,15 +301,18 @@ func (client *Client) stopServer() error {
 // ImportStarted takes the start of a Gradle import, for Imported.
 func (client *Client) ImportStarted() {
 	client.gradleStarted = true
+	client.activity.importChanged(false)
 }
 
 func (client *Client) ImportCancelled() {
 	client.gradleStarted = false
+	client.activity.importChanged(false)
 }
 
 // Imported saves the result of a Gradle import, because the server tells it to only one client of the
 // worktree.
 func (client *Client) Imported(failed bool) {
+	client.activity.importChanged(!failed)
 	// A time from before the import, because a suspended client can read the start after the end.
 	scriptEnd := client.scriptEnd()
 	result := importSucceeded
@@ -330,6 +348,7 @@ func (client *Client) ImportEnded(start time.Time) (ended bool, err error) {
 }
 
 func (client *Client) Close() error {
+	client.activity.importChanged(false)
 	// Initialized can have closed it. A Close of a nil file does nothing.
 	client.starts.Close()
 	client.serverClients.Close()

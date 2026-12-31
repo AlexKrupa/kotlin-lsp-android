@@ -10,7 +10,6 @@ import (
 	"os"
 	"path/filepath"
 	"sync"
-	"sync/atomic"
 	"syscall"
 	"time"
 
@@ -35,9 +34,6 @@ type serverMessage struct {
 	Method string          `json:"method"`
 	Params struct {
 		Items []json.RawMessage `json:"items"`
-		Value struct {
-			Kind string `json:"kind"`
-		} `json:"value"`
 	} `json:"params"`
 }
 
@@ -58,6 +54,9 @@ type Client interface {
 	ImportStarted()
 	ImportCancelled()
 	Imported(failed bool)
+	Progressed(change int)
+	WaitForIndexing() (ended bool)
+	UseNewLibraries() error
 	ImportEnded(start time.Time) (ended bool, err error)
 }
 
@@ -65,7 +64,10 @@ type Client interface {
 // workspace, this is after an import.
 func Run(client Client, workspace lsp.Workspace) error {
 	defer client.Close()
-	return open(client, workspace).waitForReady()
+	if err := open(client, workspace).waitForReady(); err != nil {
+		return err
+	}
+	return client.UseNewLibraries()
 }
 
 // Import opens the workspace with changed settings and closes the client after the import that they
@@ -78,19 +80,26 @@ func Import(client Client, workspace lsp.Workspace) error {
 	if err := session.waitForReady(); err != nil {
 		return err
 	}
-	if err := session.poll(func() (bool, error) { return client.ImportEnded(start) }); err != nil {
+	if err := session.waitForImport(func() (bool, error) { return client.ImportEnded(start) }); err != nil {
 		return err
 	}
-	// The first check is one interval later, because the indexing can start a moment after the import.
-	return session.poll(func() (bool, error) { return session.activeCount.Load() == 0, nil })
+	indexed := make(chan struct{})
+	go func() {
+		client.WaitForIndexing()
+		close(indexed)
+	}()
+	select {
+	case <-indexed:
+		return client.UseNewLibraries()
+	case err := <-session.closed:
+		return err
+	}
 }
 
 // session answers the server until the connection closes or the timeout ends.
 type session struct {
 	ready  chan struct{}
 	closed chan error
-	// The number of progress reports with no end, for example of the indexing.
-	activeCount atomic.Int32
 }
 
 func open(client Client, workspace lsp.Workspace) *session {
@@ -108,14 +117,14 @@ func (session *session) waitForReady() error {
 	}
 }
 
-func (session *session) poll(done func() (bool, error)) error {
+func (session *session) waitForImport(ended func() (bool, error)) error {
 	for {
 		select {
 		case err := <-session.closed:
 			return err
 		case <-time.After(importPollInterval):
 		}
-		if ended, err := done(); ended {
+		if ended, err := ended(); ended {
 			return err
 		}
 	}
@@ -146,6 +155,8 @@ func (session *session) converse(client Client, workspace lsp.Workspace) error {
 			client.ImportStarted()
 		} else if lsp.ImportCancelled(body) {
 			client.ImportCancelled()
+		} else if change := lsp.ProgressChange(body); change != 0 {
+			client.Progressed(change)
 		}
 		var message serverMessage
 		if err := json.Unmarshal(body, &message); err != nil {
@@ -154,10 +165,6 @@ func (session *session) converse(client Client, workspace lsp.Workspace) error {
 		switch {
 		case message.Method == readyMethod:
 			ready()
-		case message.Method == "$/progress" && message.Params.Value.Kind == "begin":
-			session.activeCount.Add(1)
-		case message.Method == "$/progress" && message.Params.Value.Kind == "end":
-			session.activeCount.Add(-1)
 		case message.Method == "" && string(message.ID) == fmt.Sprint(initializeID):
 			// Before the initialized notification, so that the server does no work after a failed check.
 			if err := client.Initialized(body); err != nil {

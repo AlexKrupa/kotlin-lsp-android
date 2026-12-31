@@ -101,6 +101,9 @@ func copyCache(mainRoot, mainCache, rootPath, cacheDir string) error {
 	if err := clone(filepath.Join(mainCache, "library-sources"), copied); err != nil {
 		return err
 	}
+	if err := sources.UseNextWorkspace(temp); err != nil {
+		return err
+	}
 	for _, name := range pathFiles {
 		if err := replacePaths(filepath.Join(copied, name), mainRoot, mainCache, rootPath, cacheDir); err != nil {
 			return err

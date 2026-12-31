@@ -24,6 +24,8 @@ func WriteErrorMessage(w io.Writer, text string) error {
 	return WriteMessage(w, body)
 }
 
+const progressMethod = "$/progress"
+
 // kotlin-lsp sends these notifications only to the client of the workspace that is connected for the
 // longest time, also if the initialize request of another client started the import.
 const (
@@ -82,6 +84,33 @@ func ImportEnd(body []byte) (failed, found bool) {
 		}
 	}
 	return failed, found
+}
+
+// ProgressChange returns 1 for the start of a progress report, for example of the indexing, -1 for its
+// end, and 0 for each other message.
+func ProgressChange(body []byte) int {
+	if !bytes.Contains(body, []byte(progressMethod)) {
+		return 0
+	}
+	var message struct {
+		Method string `json:"method"`
+		Params struct {
+			Value struct {
+				Kind string `json:"kind"`
+			} `json:"value"`
+		} `json:"params"`
+	}
+	if err := json.Unmarshal(body, &message); err != nil || message.Method != progressMethod {
+		return 0
+	}
+	switch message.Params.Value.Kind {
+	case "begin":
+		return 1
+	case "end":
+		return -1
+	default:
+		return 0
+	}
 }
 
 type importState struct {

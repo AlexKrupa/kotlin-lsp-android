@@ -2,12 +2,15 @@ package main
 
 import (
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
+	"github.com/AlexKrupa/kotlin-lsp-android/internal/lsp"
 	"github.com/AlexKrupa/kotlin-lsp-android/internal/root"
 	"github.com/AlexKrupa/kotlin-lsp-android/internal/server"
 )
@@ -130,4 +133,63 @@ func TestConnectWritesRClassesOfNewWorktreeWithItsOwnNames(t *testing.T) {
 
 	assertRClassHas(t, linkedRoot, "in_linked")
 	assertRClassHas(t, mainRoot, "in_main")
+}
+
+const (
+	importSucceeded = `{"jsonrpc":"2.0","method":"intellij/workspaceImportState","params":{"phase":"FINISHED","folders":[{"tool":"gradle","status":"SUCCESS"}]}}`
+	indexingStarted = `{"jsonrpc":"2.0","method":"$/progress","params":{"token":"t","value":{"kind":"begin","title":"Indexing"}}}`
+	indexingEnded   = `{"jsonrpc":"2.0","method":"$/progress","params":{"token":"t","value":{"kind":"end"}}}`
+)
+
+// openEditor returns a function that makes the fake server send a message, because it sends each client
+// message back.
+func openEditor(t *testing.T, rootPath string) (receive func(message string)) {
+	t.Helper()
+	clientIn, input := io.Pipe()
+	ended := make(chan struct{})
+	go func() {
+		_ = serve(rootPath, clientIn, io.Discard)
+		close(ended)
+	}()
+	t.Cleanup(func() {
+		input.Close()
+		<-ended
+	})
+	receive = func(message string) {
+		t.Helper()
+		if err := lsp.WriteMessage(input, []byte(message)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	receive(`{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}`)
+	return receive
+}
+
+func waitForFile(t *testing.T, path, content string) {
+	t.Helper()
+	for deadline := time.Now().Add(5 * time.Second); ; time.Sleep(10 * time.Millisecond) {
+		read, err := os.ReadFile(path)
+		if err == nil && string(read) == content {
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("%s = %q, %v, want %q", path, read, err, content)
+		}
+	}
+}
+
+func TestServeUsesNewLibrariesAfterIndexing(t *testing.T) {
+	mainRoot := newRepo(t)
+	receive := openEditor(t, mainRoot)
+	folder := filepath.Join(root.CacheDir(mainRoot), "library-sources")
+	waitForFile(t, filepath.Join(folder, "workspace.json"), "{}\n")
+	writeFile(t, filepath.Join(folder, "workspace-next.json"), "new")
+
+	receive(indexingStarted)
+	receive(importSucceeded)
+
+	time.Sleep(1500 * time.Millisecond)
+	waitForFile(t, filepath.Join(folder, "workspace.json"), "{}\n")
+	receive(indexingEnded)
+	waitForFile(t, filepath.Join(folder, "workspace.json"), "new")
 }

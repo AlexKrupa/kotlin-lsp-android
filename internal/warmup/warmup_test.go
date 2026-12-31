@@ -58,6 +58,10 @@ type fakeClient struct {
 	check   func([]byte) error
 	results chan bool
 	events  chan string
+	// Has a value after UseNewLibraries.
+	updated chan struct{}
+	// Has a value during a progress report.
+	active chan struct{}
 }
 
 func (client fakeClient) Initialized(response []byte) error { return client.check(response) }
@@ -67,6 +71,26 @@ func (client fakeClient) ImportStarted() { client.events <- "started" }
 func (client fakeClient) ImportCancelled() { client.events <- "cancelled" }
 
 func (client fakeClient) Imported(failed bool) { client.results <- failed }
+
+func (client fakeClient) Progressed(change int) {
+	if change > 0 {
+		client.active <- struct{}{}
+	} else {
+		<-client.active
+	}
+}
+
+func (client fakeClient) WaitForIndexing() bool {
+	for len(client.active) > 0 {
+		time.Sleep(time.Millisecond)
+	}
+	return true
+}
+
+func (client fakeClient) UseNewLibraries() error {
+	client.updated <- struct{}{}
+	return nil
+}
 
 // ImportEnded gives the results of Imported. The test can add the result of another client.
 func (client fakeClient) ImportEnded(time.Time) (ended bool, err error) {
@@ -82,7 +106,14 @@ func (client fakeClient) ImportEnded(time.Time) (ended bool, err error) {
 }
 
 func newClient(conn net.Conn) fakeClient {
-	return fakeClient{Conn: conn, check: func([]byte) error { return nil }, results: make(chan bool, 1), events: make(chan string, 2)}
+	return fakeClient{
+		Conn:    conn,
+		check:   func([]byte) error { return nil },
+		results: make(chan bool, 1),
+		events:  make(chan string, 2),
+		updated: make(chan struct{}, 1),
+		active:  make(chan struct{}, 1),
+	}
 }
 
 func run(conn net.Conn, root string) chan error {
@@ -227,11 +258,16 @@ func TestImportWaitsForIndexing(t *testing.T) {
 	select {
 	case err := <-done:
 		t.Fatalf("Import returned %v during the indexing", err)
+	case <-client.updated:
+		t.Fatal("Import gave the new libraries to the server during the indexing")
 	case <-time.After(5 * importPollInterval):
 	}
 	server.send(`{"jsonrpc":"2.0","method":"$/progress","params":{"token":"t","value":{"kind":"end"}}}`)
 	if err := waitFor(t, done); err != nil {
 		t.Fatalf("Import returned error: %v", err)
+	}
+	if len(client.updated) != 1 {
+		t.Error("Import did not give the new libraries to the server")
 	}
 }
 

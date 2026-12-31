@@ -31,12 +31,20 @@ import org.gradle.api.tasks.util.PatternFilterable
 class LspFiles {
     // A reader never sees a partial file.
     static void writeAtomically(File target, Object content) {
-        writeTextAtomically(target, JsonOutput.prettyPrint(JsonOutput.toJson(content)))
+        writeTextAtomically(target, toText(content))
+    }
+
+    static String toText(Object content) {
+        return JsonOutput.prettyPrint(JsonOutput.toJson(content))
+    }
+
+    static boolean hasText(File file, String text) {
+        return file.isFile() && file.getText(StandardCharsets.UTF_8.name()) == text
     }
 
     // A new workspace.json makes the server import again, also with the same content.
     static void writeTextAtomically(File target, String text) {
-        if (target.isFile() && target.getText(StandardCharsets.UTF_8.name()) == text) {
+        if (hasText(target, text)) {
             return
         }
         target.parentFile.mkdirs()
@@ -297,6 +305,9 @@ abstract class LspLibrarySourcesTask extends DefaultTask {
     @Input
     abstract ListProperty<Map<String, String>> getProblems()
 
+    @Input
+    abstract Property<Boolean> getIsServerImport()
+
     @Internal
     abstract Property<String> getOutputDir()
 
@@ -413,7 +424,7 @@ abstract class LspLibrarySourcesTask extends DefaultTask {
 
         def empty = new File(librarySources, 'empty')
         empty.mkdirs()
-        LspFiles.writeAtomically(new File(librarySources, 'workspace.json'), [
+        writeWorkspace(librarySources, [
             modules  : [[
                 name        : 'lsp-library-sources',
                 dependencies: [[type: 'moduleSource']] + libraries.keySet().collect { [type: 'library', name: it, scope: 'compile'] },
@@ -430,6 +441,20 @@ abstract class LspLibrarySourcesTask extends DefaultTask {
             gradleVersions  : missingGradleVersions,
         ])
         LspFiles.finishImport(outputDir, problems.get())
+    }
+
+    // A change of `workspace.json` cancels a running import of the server, and a full import follows. Thus
+    // the proxy moves the new file after the import.
+    void writeWorkspace(File librarySources, Map workspace) {
+        def text = LspFiles.toText(workspace)
+        def current = new File(librarySources, 'workspace.json')
+        def next = new File(librarySources, 'workspace-next.json')
+        if (isServerImport.get() && !LspFiles.hasText(current, text)) {
+            LspFiles.writeTextAtomically(next, text)
+            return
+        }
+        LspFiles.writeTextAtomically(current, text)
+        next.delete()
     }
 
     // The server reads a jar at a path only once.
@@ -579,6 +604,11 @@ abstract class LspLibrarySourcesTask extends DefaultTask {
 
 Gradle rootOf(Gradle gradle) {
     return gradle.parent == null ? gradle : rootOf(gradle.parent)
+}
+
+// The server import runs no named tasks.
+boolean isSeparateRun(Gradle gradle) {
+    return 'lspLibrarySources' in rootOf(gradle).startParameter.taskNames
 }
 
 @Field
@@ -830,7 +860,7 @@ final String LOST_WITH_SKIPPED_MODULES = 'all code features in dynamic feature a
 
 void addSkippedModulesToImport(Gradle gradle) {
     // The separate run has no import plugin.
-    if ('lspLibrarySources' in rootOf(gradle).startParameter.taskNames) {
+    if (isSeparateRun(gradle)) {
         return
     }
     def modules = new LinkedHashMap<Project, String>()
@@ -1048,6 +1078,7 @@ gradle.rootProject { root ->
     root.tasks.register('lspLibrarySources', LspLibrarySourcesTask) { task ->
         try {
             task.buildPath.set(root.buildTreePath)
+            task.isServerImport.set(!isSeparateRun(root.gradle))
             task.outputDir.set(root.providers.environmentVariable('KOTLIN_LSP_ANDROID_OUTPUT'))
             task.gradleUserHome.set(root.gradle.gradleUserHomeDir.absolutePath)
             task.gradleHome.set(root.gradle.gradleHomeDir?.absolutePath)
@@ -1085,8 +1116,7 @@ hideRClassesFromTasks(gradle)
 addSkippedModulesToImport(gradle)
 
 gradle.allprojects { project ->
-    // The server import runs no named tasks. It runs prepareKotlinIdeaImport in each project of
-    // each build of the tree.
+    // The server import runs prepareKotlinIdeaImport in each project of each build of the tree.
     project.tasks.named({ it == 'prepareKotlinIdeaImport' } as Spec<String>).configureEach {
         try {
             it.finalizedBy(project.rootProject.tasks.named('lspLibrarySources'))

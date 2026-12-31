@@ -22,7 +22,7 @@ flowchart LR
 
 | Process | Work |
 | --- | --- |
-| Proxy | Finds the root and copies the LSP messages. It adds the projects to `initialize` and sets `rootPath`, `rootUri`, and `workspaceFolders` to the root, so that all clients of the root share one index folder. It also adds the settings of the root to `initialize`: the cache folder, the variant, and the JDK. It saves the result of each import that the server reports, and shows the problems of the last import once. It replaces locations in `R.java` with the XML. At the `initialize` response, it saves the index folder and reads `server.log` for a file watcher failure. After a failure, it stops the server and sends the error to the client. If no server runs, it starts one. The Gradle run of a worktree is before this start, so the clients of other worktrees do not wait for it. After a failed import, it starts the next import. |
+| Proxy | Finds the root and copies the LSP messages. It adds the projects to `initialize` and sets `rootPath`, `rootUri`, and `workspaceFolders` to the root, so that all clients of the root share one index folder. It also adds the settings of the root to `initialize`: the cache folder, the variant, and the JDK. It saves the result of each import that the server reports, and shows the problems of the last import once. After an import, it gives the new libraries to the server, see [New libraries](#new-libraries). It replaces locations in `R.java` with the XML. At the `initialize` response, it saves the index folder and reads `server.log` for a file watcher failure. After a failure, it stops the server and sends the error to the client. If no server runs, it starts one. The Gradle run of a worktree is before this start, so the clients of other worktrees do not wait for it. After a failed import, it starts the next import. |
 | kotlin-lsp server | Analyzes the Kotlin code. It opens the workspace of a worktree at its first client and closes it, with its index, after the last one. Its environment is from the client that started it, without the cache folder, the variant, and the JDK of the root. It reads the library sources from `workspace.json`. It runs with `MallocLargeCache=0`, so that macOS does not keep the large memory blocks that the server frees. |
 | Seed | At the first start of a new linked worktree, copies the cache folder of the main worktree and replaces its paths. The index comes from the main worktree too, see [Index of a new worktree](#index-of-a-new-worktree). |
 | `variant set` | Saves the variant and starts the separate Gradle run. If the server in `<key>/server` still runs, it then connects a short client with the new variant. kotlin-lsp starts an import when the settings in `initialize` change, and all clients of the root get its result. The short client compares its settings with `<key>/settings`. If they are different, it waits for the end of the import and of its indexing. With no such server, no client starts. |
@@ -62,6 +62,7 @@ git common folder.
 | `<key>/variant` | The variant that `variant set` saved |
 | `<key>/variants.json` | The variants of each module |
 | `<key>/library-sources/workspace.json` | The libraries with their sources, for the server |
+| `<key>/library-sources/workspace-next.json` | The libraries of the last server import, if they are different from `workspace.json`. See [New libraries](#new-libraries). |
 | `<key>/library-sources/gradle-scripts.json` | The Gradle script model |
 | `<key>/library-sources/modules.json` | The resource folders of each Android module, for the selected variant |
 | `<key>/library-sources/r-classes/` | A jar with the `R` classes of all libraries |
@@ -150,7 +151,7 @@ workspace model from its cache.
 
 kotlin-lsp has two import targets for each root: the Gradle root and the `json` project in
 `library-sources`. It watches the build scripts of each target and imports a target again after a
-change. The binary cannot change this behavior. The facts below are for kotlin-lsp 271.3588.0.
+change. The binary cannot change this behavior. The facts below are for kotlin-lsp 271.6135.0.
 
 | Target | Build scripts |
 | --- | --- |
@@ -162,8 +163,33 @@ change. The binary cannot change this behavior. The facts below are for kotlin-l
 - An event starts the import of its target after 500 ms with no new event. The time is fixed in the
   server. No `initialize` option or system property changes it or turns off the imports.
 - The other files in `library-sources` never start an import.
-- For a change of `workspace.json`, the server gets no event. It finds the change only at a
-  rescan.
+- A change of `workspace.json` during an import cancels the import. Then the server starts an import of
+  both targets, so Gradle runs from the start.
+- After an import that succeeded, a change of `workspace.json` starts an import of only the `json`
+  target. For the 10 times larger nowinandroid of `bench/scale.py`, it takes about 4 s. After a failed
+  import, it starts an import of both targets.
+
+### New libraries
+
+The init script must not change `workspace.json` during a server import. Thus it writes
+`workspace-next.json` if the libraries changed. The client that gets the messages about the import moves
+this file to `workspace.json` when these conditions are true:
+
+- The import succeeded.
+- The server had no active progress report for 1 second, so the indexing has ended.
+- No other import started.
+
+`kotlin-lsp warmup` does not wait 1 second: it moves the file when the server reports that it is ready.
+
+The server then imports the `json` target. If no client moved the file, the next first client of the
+worktree moves it before it connects. A new worktree gets the libraries of the newer file.
+
+The separate Gradle run writes `workspace.json` directly and deletes `workspace-next.json`. If the
+libraries changed, this cancels a running import of the server.
+
+### Rescans
+
+The facts in this section are for kotlin-lsp 271.3588.0.
 
 A rescan follows an overflow of the native file watcher, for example after a burst of file writes in
 the root. The server logs `The file watcher lost changes under the <type> target`. At a rescan, a
@@ -176,12 +202,8 @@ The results:
 
 | Case | Effect at the next rescan |
 | --- | --- |
-| A server import wrote a new `workspace.json`. The `json` target imports in parallel and reads the file before the Gradle target writes it. | An import of the `json` target only, in about 1 s. With the same libraries, the server skips the model update. |
 | An edit of a build script started an automatic import 0.5 s later, so the time of the script is inside the 2 s. | One more full Gradle import. If the rescan comes during an import, one more import follows it. |
 | A `json` and a Gradle request come in the same 500 ms. | One import of both targets. The `json` part adds no time. |
-
-Thus the writes of the binary start only the short `json` imports. The full imports come from the
-build scripts of the Gradle target.
 
 ## Measurements
 

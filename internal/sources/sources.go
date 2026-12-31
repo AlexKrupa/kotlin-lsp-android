@@ -3,6 +3,7 @@ package sources
 import (
 	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -21,6 +22,17 @@ func Exists(cacheDir string) bool {
 // changes.
 func WorkspaceFile(cacheDir string) string {
 	return filepath.Join(cacheDir, "library-sources", "workspace.json")
+}
+
+// UseNextWorkspace replaces workspace.json with the new file of the last server import. A call during an
+// import makes kotlin-lsp cancel it and run Gradle again.
+func UseNextWorkspace(cacheDir string) error {
+	workspaceFile := WorkspaceFile(cacheDir)
+	err := os.Rename(filepath.Join(filepath.Dir(workspaceFile), "workspace-next.json"), workspaceFile)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil
+	}
+	return err
 }
 
 // ModuleListFile has the resource folders of the Android modules.

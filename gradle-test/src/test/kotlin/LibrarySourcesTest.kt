@@ -9,6 +9,7 @@ import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import org.junit.jupiter.api.Assertions.assertEquals
+import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
 
@@ -286,6 +287,30 @@ class LibrarySourcesTest : FixtureBuildTest() {
         runInitScript(projectDir, outputDir)
 
         assertEquals(past, workspaceFile.lastModified())
+    }
+
+    /** A change of `workspace.json` during an import cancels the import. */
+    @Test
+    fun importWritesNewLibrariesNextToWorkspaceFile() {
+        val projectDir = copyFixture("android")
+        val outputDir = File(tempDir, "out")
+        val current = File(outputDir, "library-sources/workspace.json")
+        val next = File(outputDir, "library-sources/workspace-next.json")
+        runInitScript(projectDir, outputDir)
+        val oldContent = current.readText()
+
+        runImport(projectDir, outputDir)
+        assertFalse(next.exists())
+        addLibDependency(projectDir, "androidx.tracing:tracing:1.2.0")
+        runImport(projectDir, outputDir)
+
+        assertEquals(oldContent, current.readText())
+        assertTrue("Sources: androidx.tracing:tracing:1.2.0" in libraryClasses(readJson(next)))
+
+        val newContent = next.readText()
+        runInitScript(projectDir, outputDir)
+        assertEquals(newContent, current.readText())
+        assertFalse(next.exists())
     }
 
     @Test

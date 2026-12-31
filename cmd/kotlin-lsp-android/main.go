@@ -6,6 +6,7 @@ package main
 import (
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -70,31 +71,46 @@ func run() error {
 	if err != nil {
 		return err
 	}
+	return serve(rootPath, os.Stdin, os.Stdout)
+}
+
+func serve(rootPath string, clientIn io.Reader, clientOut io.Writer) error {
 	client, workspace, err := connect(rootPath)
 	if err != nil {
 		// Without this message, an LSP client shows only the exit code.
-		if writeErr := lsp.WriteErrorMessage(os.Stdout, fmt.Sprintf("kotlin-lsp-android: %v", err)); writeErr != nil {
+		if writeErr := lsp.WriteErrorMessage(clientOut, fmt.Sprintf("kotlin-lsp-android: %v", err)); writeErr != nil {
 			fmt.Fprintf(os.Stderr, "kotlin-lsp-android: %v\n", writeErr)
 		}
 		return err
 	}
 	failures := make(chan struct{}, 1)
 	go reimport.Run(rootPath, sources.WorkspaceFile(root.CacheDir(rootPath)), failures)
-	return proxy.Run(os.Stdin, os.Stdout, reimportingClient{client, failures}, workspace)
+	return proxy.Run(clientIn, clientOut, importingClient{client, failures}, workspace)
 }
 
-type reimportingClient struct {
+type importingClient struct {
 	*server.Client
 	failures chan<- struct{}
 }
 
-func (client reimportingClient) Imported(failed bool) {
+func (client importingClient) Imported(failed bool) {
 	client.Client.Imported(failed)
-	if failed {
-		select {
-		case client.failures <- struct{}{}:
-		default:
-		}
+	if !failed {
+		go client.useNewLibraries()
+		return
+	}
+	select {
+	case client.failures <- struct{}{}:
+	default:
+	}
+}
+
+func (client importingClient) useNewLibraries() {
+	if !client.WaitForIndexing() {
+		return
+	}
+	if err := client.UseNewLibraries(); err != nil {
+		fmt.Fprintf(os.Stderr, "kotlin-lsp-android: use the new libraries: %v\n", err)
 	}
 }
 

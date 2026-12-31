@@ -26,6 +26,8 @@ type Server interface {
 	ImportStarted()
 	ImportCancelled()
 	Imported(failed bool)
+	// Progressed gets 1 for the start of a progress report of the server, and -1 for its end.
+	Progressed(change int)
 	// NewProblems returns the messages of an import only once.
 	NewProblems() []string
 }
@@ -86,6 +88,8 @@ func copyToClient(server Server, clientOut io.Writer, initializeIDs <-chan json.
 			server.ImportStarted()
 		} else if lsp.ImportCancelled(body) {
 			server.ImportCancelled()
+		} else if change := lsp.ProgressChange(body); change != 0 {
+			server.Progressed(change)
 		}
 		if err := lsp.WriteMessage(clientOut, locateResources(body)); err != nil {
 			return fmt.Errorf("send server message to client: %w", err)

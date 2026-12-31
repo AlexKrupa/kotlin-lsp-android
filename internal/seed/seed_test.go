@@ -175,6 +175,23 @@ func TestCopyCacheReplacesPathsOfMainWorktree(t *testing.T) {
 	}
 }
 
+func TestCopyCacheTakesLibrariesOfLastImport(t *testing.T) {
+	mainRoot, linkedRoot := newWorktrees(t)
+	fillMainCache(t, mainRoot)
+	writeFile(t, filepath.Join(root.CacheDir(mainRoot), "library-sources", "workspace-next.json"), mainRoot+"/next")
+	cacheDir := root.CacheDir(linkedRoot)
+
+	CopyCache(linkedRoot, cacheDir)
+
+	folder := filepath.Join(cacheDir, "library-sources")
+	if got := readFile(t, filepath.Join(folder, "workspace.json")); got != linkedRoot+"/next" {
+		t.Errorf("workspace.json = %s, want %s/next", got, linkedRoot)
+	}
+	if exists(filepath.Join(folder, "workspace-next.json")) {
+		t.Error("the new worktree has a workspace-next.json")
+	}
+}
+
 func TestCopyCacheSkipsRootWithNoMainCache(t *testing.T) {
 	mainRoot, linkedRoot := newWorktrees(t)
 	for name, rootPath := range map[string]string{
