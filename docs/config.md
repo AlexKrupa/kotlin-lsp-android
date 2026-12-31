@@ -20,7 +20,11 @@ java-home=/Library/Java/JavaVirtualMachines/zulu-21.jdk/Contents/Home
 A change of `shared-server`, `heap`, or `idle-stop` applies after `kotlin-lsp restart` or the idle
 stop of the server. A change of `java-home` applies at the next start of a client, and starts an
 import. If the file has an unknown key or an invalid value, the client does not start and shows the
-error. To use one file in all worktrees of a repo, link it into each worktree.
+error.
+
+A linked worktree also reads the file of the same Gradle root in the main checkout. If both files have
+a key, the value in the file of the linked worktree applies. A worktree of a bare repo and a submodule
+read only their own file.
 
 ## Environment variables
 

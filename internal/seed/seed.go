@@ -68,29 +68,14 @@ func mainIndex(mainCache string) (indexDir string, found bool) {
 	return indexDir, err == nil
 }
 
-// findMain returns the same subfolder of the main worktree as rootPath, if it is a different
-// worktree and has a complete cache.
+// findMain returns the root in the main worktree, if it has a complete cache.
 func findMain(rootPath string) (mainRoot, mainCache string, found bool) {
-	output, err := exec.Command("git", "-C", rootPath, "rev-parse", "--show-toplevel", "--show-prefix").Output()
-	if err != nil {
+	mainRoot, found = root.MainRoot(rootPath)
+	if !found {
 		return "", "", false
 	}
-	worktree, prefix, _ := strings.Cut(strings.TrimSuffix(string(output), "\n"), "\n")
-	output, err = exec.Command("git", "-C", rootPath, "worktree", "list", "--porcelain").Output()
-	if err != nil {
-		return "", "", false
-	}
-	firstLine, _, _ := strings.Cut(string(output), "\n")
-	mainWorktree, found := strings.CutPrefix(firstLine, "worktree ")
-	if !found || mainWorktree == worktree {
-		return "", "", false
-	}
-	mainRoot = filepath.Join(mainWorktree, prefix)
 	mainCache = root.CacheDir(mainRoot)
-	if !sources.Exists(mainCache) {
-		return "", "", false
-	}
-	return mainRoot, mainCache, true
+	return mainRoot, mainCache, sources.Exists(mainCache)
 }
 
 func copyCache(mainRoot, mainCache, rootPath, cacheDir string) error {

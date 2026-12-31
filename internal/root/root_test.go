@@ -182,3 +182,39 @@ func TestSharedServerDirIsOneFolderForEachGitRepo(t *testing.T) {
 		t.Errorf("server of a root outside git = %s, want its own server %s", got, ServerDir(outside))
 	}
 }
+
+func TestMainRootIsSameFolderOfMainCheckout(t *testing.T) {
+	t.Setenv("GIT_CONFIG_GLOBAL", os.DevNull)
+	t.Setenv("GIT_CONFIG_NOSYSTEM", "1")
+	// git prints the real path of a worktree.
+	base, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	in := func(path string) string { return filepath.Join(base, path) }
+	touch(t, in("main/android/settings.gradle.kts"))
+	touch(t, in("outside/settings.gradle.kts"))
+	git(t, in("main"), "init", "-q")
+	git(t, in("main"), "add", "-A")
+	git(t, in("main"), "commit", "-q", "-m", "init")
+	git(t, in("main"), "worktree", "add", "-q", in("linked"))
+	git(t, base, "clone", "-q", "--bare", in("main"), in("bare/.git"))
+	git(t, in("bare/.git"), "worktree", "add", "-q", in("bare/linked"))
+	git(t, base, "init", "-q", in("parent"))
+	git(t, in("parent"), "submodule", "--quiet", "add", in("main"), "sub")
+
+	for path, want := range map[string]string{
+		"linked":             in("main"),
+		"linked/android":     in("main/android"),
+		"main/android":       "",
+		"outside":            "",
+		"bare/linked":        "",
+		"parent/sub/android": "",
+	} {
+		mainRoot, found := MainRoot(in(path))
+
+		if mainRoot != want || found != (want != "") {
+			t.Errorf("MainRoot(%s) = %q, %v, want %q", path, mainRoot, found, want)
+		}
+	}
+}

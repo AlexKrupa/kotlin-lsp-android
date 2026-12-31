@@ -9,7 +9,7 @@ For the processes, the cache folder, and measurements, see [Architecture](archit
 | `cmd/kotlin-lsp-android/` | Entry point and subcommands |
 | `internal/proxy/`, `internal/lsp/` | Message copy between a client and the server |
 | `internal/server/` | Choice, start, shared use, and idle stop of a server, and the cleanup |
-| `internal/root/` | Gradle root of a folder |
+| `internal/root/` | Gradle root of a folder, and the same root in the main checkout |
 | `internal/lockfile/`, `internal/atomicfile/` | File locks and complete file writes between processes |
 | `internal/environment/` | Environment variables of the server and of Gradle |
 | `internal/seed/` | Copy of the main caches for a new worktree |

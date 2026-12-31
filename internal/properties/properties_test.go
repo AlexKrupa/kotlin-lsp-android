@@ -2,6 +2,7 @@ package properties
 
 import (
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -158,6 +159,65 @@ func TestReadRejectsInvalidIdleStop(t *testing.T) {
 
 		if err == nil || !strings.Contains(err.Error(), "idle-stop") || !strings.Contains(err.Error(), ":1:") {
 			t.Errorf("idle-stop=%s: error = %v, want an error with idle-stop and :1:", value, err)
+		}
+	}
+}
+
+func git(t *testing.T, dir string, args ...string) {
+	t.Helper()
+	args = append([]string{"-C", dir, "-c", "user.name=test", "-c", "user.email=test@example.com"}, args...)
+	if output, err := exec.Command("git", args...).CombinedOutput(); err != nil {
+		t.Fatalf("git %v: %v\n%s", args, err, output)
+	}
+}
+
+func newWorktrees(t *testing.T, mainContent, linkedContent string) (mainRoot, linkedRoot string) {
+	t.Helper()
+	t.Setenv("GIT_CONFIG_GLOBAL", os.DevNull)
+	t.Setenv("GIT_CONFIG_NOSYSTEM", "1")
+	mainRoot = writeProperties(t, mainContent)
+	linkedRoot = filepath.Join(t.TempDir(), "linked")
+	git(t, mainRoot, "init", "-q")
+	git(t, mainRoot, "commit", "-q", "--allow-empty", "-m", "init")
+	git(t, mainRoot, "worktree", "add", "-q", linkedRoot)
+	if err := os.WriteFile(filepath.Join(linkedRoot, FileName), []byte(linkedContent), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	return mainRoot, linkedRoot
+}
+
+func TestReadMergesFileOfMainCheckout(t *testing.T) {
+	mainRoot, linkedRoot := newWorktrees(t, "heap=6g\nidle-stop=30m\n", "heap=8g\n")
+
+	linked, err := Read(linkedRoot)
+	if err != nil {
+		t.Fatalf("Read returned error: %v", err)
+	}
+	main, err := Read(mainRoot)
+	if err != nil {
+		t.Fatalf("Read returned error: %v", err)
+	}
+
+	if linked.Heap != "8g" || linked.IdleStop != 30*time.Minute {
+		t.Errorf("properties of the linked worktree = %+v, want its own heap 8g and the idle stop 30m", linked)
+	}
+	if main.Heap != "6g" {
+		t.Errorf("heap of the main checkout = %q, want 6g", main.Heap)
+	}
+}
+
+func TestReadReportsPathOfInvalidFile(t *testing.T) {
+	for _, contents := range [][2]string{{"heep=6g\n", ""}, {"", "heep=6g\n"}} {
+		mainRoot, linkedRoot := newWorktrees(t, contents[0], contents[1])
+		invalidRoot := linkedRoot
+		if contents[0] != "" {
+			invalidRoot = mainRoot
+		}
+
+		_, err := Read(linkedRoot)
+
+		if want := filepath.Join(invalidRoot, FileName) + ":1:"; err == nil || !strings.Contains(err.Error(), want) {
+			t.Errorf("error = %v, want an error with %s", err, want)
 		}
 	}
 }

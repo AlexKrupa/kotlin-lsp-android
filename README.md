@@ -105,7 +105,8 @@ In a new clone, open a Kotlin file in the editor first and wait for the import. 
 
 ## Configure
 
-The optional file `.kotlin-lsp.properties` in a project root has its settings:
+The optional file `.kotlin-lsp.properties` in a project root has its settings. Linked worktrees also
+read the file of the main checkout.
 
 ```properties
 heap=6g

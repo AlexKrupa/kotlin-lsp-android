@@ -95,3 +95,25 @@ func SharedServerDir(root string) string {
 	}
 	return ServerDir(strings.TrimSuffix(string(output), "\n"))
 }
+
+// MainRoot returns the same Gradle root in the main checkout. It finds none outside git, in the main
+// checkout, in a submodule, and in a worktree of a bare repo.
+func MainRoot(root string) (mainRoot string, found bool) {
+	output, err := exec.Command("git", "-C", root, "rev-parse", "--show-toplevel", "--show-prefix").Output()
+	if err != nil {
+		return "", false
+	}
+	worktree, prefix, _ := strings.Cut(strings.TrimSuffix(string(output), "\n"), "\n")
+	output, err = exec.Command("git", "-C", root, "worktree", "list", "--porcelain").Output()
+	if err != nil {
+		return "", false
+	}
+	// The first entry is the main checkout. For a bare repo and for a submodule, it is a git folder.
+	entry, _, _ := strings.Cut(string(output), "\n\n")
+	lines := strings.Split(entry, "\n")
+	mainWorktree, found := strings.CutPrefix(lines[0], "worktree ")
+	if !found || mainWorktree == worktree || slices.Contains(lines, "bare") || !exists(filepath.Join(mainWorktree, ".git")) {
+		return "", false
+	}
+	return filepath.Join(mainWorktree, prefix), true
+}
