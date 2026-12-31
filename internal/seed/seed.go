@@ -17,7 +17,9 @@ import (
 )
 
 // CopyCache copies library-sources after these items, because its workspace.json marks a complete cache.
-var sharedItems = []string{"variants.json", "variant", "missing-sources.json"}
+var sharedItems = []string{
+	"variants.json", "variant", "variant-selection.json", "variant-selection-old", "missing-sources.json",
+}
 
 // The files of library-sources with absolute paths of the root and of the cache folder.
 var pathFiles = []string{"workspace.json", "gradle-scripts.json", "modules.json"}

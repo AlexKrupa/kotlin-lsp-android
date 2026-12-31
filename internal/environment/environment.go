@@ -3,36 +3,49 @@
 package environment
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"maps"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
 
+	"github.com/AlexKrupa/kotlin-lsp-android/internal/properties"
 	"github.com/AlexKrupa/kotlin-lsp-android/internal/root"
 )
 
 const (
-	outputName   = "KOTLIN_LSP_ANDROID_OUTPUT"
-	variantName  = "LSP_ANDROID_VARIANT"
-	javaHomeName = "JAVA_HOME"
+	outputName      = "KOTLIN_LSP_ANDROID_OUTPUT"
+	variantName     = "LSP_ANDROID_VARIANT"
+	javaHomeName    = "JAVA_HOME"
+	allVariantsName = "KOTLIN_LSP_ANDROID_ALL_VARIANTS"
+	// Nothing reads the value. kotlin-lsp starts an import when it changes.
+	selectionName = "KOTLIN_LSP_ANDROID_VARIANT_SELECTION"
 )
 
 // Worktree gives the variables that the init script and the Gradle build of one worktree read.
-func Worktree(cacheDir, javaHome string) map[string]string {
+func Worktree(cacheDir string, read properties.Properties) map[string]string {
 	values := map[string]string{outputName: cacheDir}
 	if content, err := os.ReadFile(filepath.Join(cacheDir, "variant")); err == nil {
 		values[variantName] = strings.TrimSpace(string(content))
 	}
-	if javaHome != "" {
-		values[javaHomeName] = javaHome
+	if content, err := os.ReadFile(filepath.Join(cacheDir, "variant-selection.json")); err == nil {
+		hash := sha256.Sum256(content)
+		values[selectionName] = hex.EncodeToString(hash[:])
+	}
+	if read.AllVariants {
+		values[allVariantsName] = "true"
+	}
+	if read.JavaHome != "" {
+		values[javaHomeName] = read.JavaHome
 	}
 	return values
 }
 
-func Gradle(cacheDir, javaHome string) []string {
+func Gradle(cacheDir string, read properties.Properties) []string {
 	values := importValues()
-	maps.Copy(values, Worktree(cacheDir, javaHome))
+	maps.Copy(values, Worktree(cacheDir, read))
 	return inherit(values)
 }
 
@@ -61,7 +74,7 @@ func importValues() map[string]string {
 // inherit adds values to the environment of this process. It never inherits a value of a worktree,
 // because this process can have the value of another one.
 func inherit(values map[string]string, dropped ...string) []string {
-	dropped = append(dropped, outputName, variantName, javaHomeName)
+	dropped = append(dropped, outputName, variantName, javaHomeName, allVariantsName, selectionName)
 	env := slices.DeleteFunc(os.Environ(), func(entry string) bool {
 		name, _, _ := strings.Cut(entry, "=")
 		_, replaced := values[name]

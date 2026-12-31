@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"github.com/AlexKrupa/kotlin-lsp-android/internal/lsp"
+	"github.com/AlexKrupa/kotlin-lsp-android/internal/properties"
 )
 
 func writeWorkspaceJson(t *testing.T, cacheDir string) {
@@ -22,11 +23,40 @@ func writeWorkspaceJson(t *testing.T, cacheDir string) {
 	}
 }
 
+func writeSelection(t *testing.T, cacheDir, content string) {
+	t.Helper()
+	if err := os.WriteFile(filepath.Join(cacheDir, "variant-selection.json"), []byte(content), 0o644); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestHasSelectionNeedsCurrentFileWithSameKey(t *testing.T) {
+	cacheDir := t.TempDir()
+	if HasSelection(cacheDir, properties.Properties{}) {
+		t.Error("HasSelection = true with no file")
+	}
+
+	writeSelection(t, cacheDir, `{"allVariants": false}`)
+	if !HasSelection(cacheDir, properties.Properties{}) {
+		t.Error("HasSelection = false with a current file")
+	}
+	if HasSelection(cacheDir, properties.Properties{AllVariants: true}) {
+		t.Error("HasSelection = true after a change of all-variants")
+	}
+
+	if err := os.WriteFile(filepath.Join(cacheDir, "variant-selection-old"), nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if HasSelection(cacheDir, properties.Properties{}) {
+		t.Error("HasSelection = true with an old selection")
+	}
+}
+
 func TestProjectsOmitsJsonWithoutFile(t *testing.T) {
 	root := "/tmp/some root/ąę"
 	cacheDir := t.TempDir()
 
-	projects := Projects(root, cacheDir, "")
+	projects := Projects(root, cacheDir, properties.Properties{})
 
 	want := []lsp.Project{{
 		Type: "gradle",
@@ -42,7 +72,7 @@ func TestProjectsAddsJsonWithFile(t *testing.T) {
 	cacheDir := t.TempDir()
 	writeWorkspaceJson(t, cacheDir)
 
-	projects := Projects("/tmp/root", cacheDir, "")
+	projects := Projects("/tmp/root", cacheDir, properties.Properties{})
 
 	want := lsp.Project{Type: "json", Path: "file://" + cacheDir + "/library-sources"}
 	if len(projects) != 2 || projects[0].Type != "gradle" || !reflect.DeepEqual(projects[1], want) {
@@ -56,7 +86,7 @@ func TestProjectsHaveSettingsOfWorktree(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	project := Projects("/tmp/root", cacheDir, "/zulu-21")[0]
+	project := Projects("/tmp/root", cacheDir, properties.Properties{JavaHome: "/zulu-21"})[0]
 
 	want := map[string]string{"KOTLIN_LSP_ANDROID_OUTPUT": cacheDir, "LSP_ANDROID_VARIANT": "prodDebug", "JAVA_HOME": "/zulu-21"}
 	if !reflect.DeepEqual(project.Env, want) || project.JavaHome != "/zulu-21" {
@@ -90,7 +120,7 @@ func TestPrepareRunsGradlewWithScriptAndSettingsOfWorktree(t *testing.T) {
 	report := filepath.Join(root, "report")
 	fakeGradlew(t, root, `echo "$PWD|$*|$KOTLIN_LSP_ANDROID_OUTPUT|$JAVA_HOME|$(wc -l < "$3" | grep -c '[1-9]')" >> `+report)
 
-	if err := Prepare(root, cacheDir, "/zulu-21"); err != nil {
+	if err := Prepare(root, cacheDir, properties.Properties{JavaHome: "/zulu-21"}); err != nil {
 		t.Fatal(err)
 	}
 
@@ -110,7 +140,7 @@ func TestPrepareRunsGradlewWithScriptAndSettingsOfWorktree(t *testing.T) {
 func TestPrepareReportsMissingGradlew(t *testing.T) {
 	root := t.TempDir()
 
-	err := Prepare(root, t.TempDir(), "")
+	err := Prepare(root, t.TempDir(), properties.Properties{})
 
 	if err == nil || !strings.Contains(err.Error(), root) {
 		t.Fatalf("error = %v, want an error that names %s", err, root)
@@ -121,7 +151,7 @@ func TestPrepareReportsFailedGradlew(t *testing.T) {
 	root := t.TempDir()
 	fakeGradlew(t, root, "exit 3")
 
-	err := Prepare(root, t.TempDir(), "")
+	err := Prepare(root, t.TempDir(), properties.Properties{})
 
 	if err == nil || !strings.Contains(err.Error(), root) {
 		t.Fatalf("error = %v, want an error that names %s", err, root)
@@ -151,7 +181,7 @@ func TestPrepareWritesRClassesOfNewModuleList(t *testing.T) {
 	for _, name := range []string{"first", "second"} {
 		fakeGradlew(t, root, moduleListWith(name))
 
-		if err := Prepare(root, cacheDir, ""); err != nil {
+		if err := Prepare(root, cacheDir, properties.Properties{}); err != nil {
 			t.Fatal(err)
 		}
 
@@ -165,13 +195,44 @@ func TestPrepareMissingWritesRClassesWithNoGradleRunForCompleteCache(t *testing.
 	if err := os.WriteFile(ModuleListFile(cacheDir), fmt.Appendf(nil, moduleList, "title"), 0o644); err != nil {
 		t.Fatal(err)
 	}
+	writeSelection(t, cacheDir, `{"allVariants": false}`)
 	fakeGradlew(t, root, "exit 3")
 
-	if err := PrepareMissing(root, cacheDir, ""); err != nil {
+	if err := PrepareMissing(root, cacheDir, properties.Properties{}); err != nil {
 		t.Fatal(err)
 	}
 
 	assertAppHasName(t, cacheDir, "title")
+}
+
+func TestPrepareMissingRunsGradleForMissingOrOldSelection(t *testing.T) {
+	for _, test := range []struct{ name, selection, oldMark string }{
+		{"missing", "", ""},
+		{"old", `{"allVariants": false}`, ":app"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			root, cacheDir := t.TempDir(), t.TempDir()
+			writeWorkspaceJson(t, cacheDir)
+			if err := os.WriteFile(ModuleListFile(cacheDir), fmt.Appendf(nil, moduleList, "old"), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			if test.selection != "" {
+				writeSelection(t, cacheDir, test.selection)
+			}
+			if test.oldMark != "" {
+				if err := os.WriteFile(filepath.Join(cacheDir, "variant-selection-old"), []byte(test.oldMark), 0o644); err != nil {
+					t.Fatal(err)
+				}
+			}
+			fakeGradlew(t, root, moduleListWith("title"))
+
+			if err := PrepareMissing(root, cacheDir, properties.Properties{}); err != nil {
+				t.Fatal(err)
+			}
+
+			assertAppHasName(t, cacheDir, "title")
+		})
+	}
 }
 
 func TestPrepareMissingUpdatesCacheOfOlderVersion(t *testing.T) {
@@ -183,7 +244,7 @@ func TestPrepareMissingUpdatesCacheOfOlderVersion(t *testing.T) {
 	}
 	fakeGradlew(t, root, moduleListWith("title"))
 
-	if err := PrepareMissing(root, cacheDir, ""); err != nil {
+	if err := PrepareMissing(root, cacheDir, properties.Properties{}); err != nil {
 		t.Fatal(err)
 	}
 
@@ -206,7 +267,7 @@ func TestPrepareMissingKeepsOnlyCurrentLibraryJar(t *testing.T) {
 	}
 	fakeGradlew(t, root, "")
 
-	if err := PrepareMissing(root, cacheDir, ""); err != nil {
+	if err := PrepareMissing(root, cacheDir, properties.Properties{}); err != nil {
 		t.Fatal(err)
 	}
 
@@ -219,10 +280,10 @@ func TestFailedPrepareLeavesNoJsonProject(t *testing.T) {
 	root, cacheDir := t.TempDir(), t.TempDir()
 	fakeGradlew(t, root, "exit 3")
 
-	if err := Prepare(root, cacheDir, ""); err == nil {
+	if err := Prepare(root, cacheDir, properties.Properties{}); err == nil {
 		t.Fatal("Prepare returned no error for a failed Gradle run")
 	}
-	projects := Projects(root, cacheDir, "")
+	projects := Projects(root, cacheDir, properties.Properties{})
 
 	if len(projects) != 1 || projects[0].Type != "gradle" {
 		t.Fatalf("projects = %v, want only the gradle project", projects)

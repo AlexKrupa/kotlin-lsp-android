@@ -38,9 +38,7 @@ func List(cacheDir string) ([]string, error) {
 	return slices.Compact(names), nil
 }
 
-// Set saves the variant and runs Gradle for it. If the server of the last client runs, a short client
-// gives it the new variant, also after a failed Gradle run. The other clients of the root stay
-// connected and get the new variant from the import of the short client.
+// Set saves the variant and selects the variants of all modules for it.
 func Set(rootPath, name string) error {
 	names, err := List(root.CacheDir(rootPath))
 	if err != nil {
@@ -63,7 +61,36 @@ func Set(rootPath, name string) error {
 	if err := os.WriteFile(variantPath, []byte(name+"\n"), 0o644); err != nil {
 		return fmt.Errorf("write %s: %w", variantPath, err)
 	}
-	prepareErr := sources.Prepare(rootPath, worktree.CacheDir, read.JavaHome)
+	return selectVariants(worktree, read)
+}
+
+// Refresh selects the variants again if an import found that the selection is old.
+func Refresh(rootPath string) error {
+	if !sources.HasOldSelection(root.CacheDir(rootPath)) {
+		return nil
+	}
+	read, err := properties.Read(rootPath)
+	if err != nil {
+		return err
+	}
+	worktree, err := server.OpenWorktree(rootPath)
+	if err != nil {
+		return err
+	}
+	defer worktree.Close()
+	// Another process can select the variants during the wait for the worktree.
+	if !sources.HasOldSelection(worktree.CacheDir) {
+		return nil
+	}
+	return selectVariants(worktree, read)
+}
+
+// selectVariants runs Gradle for the selection. If the server of the last client runs, a short client
+// gives it the new selection, also after a failed Gradle run. The other clients of the root stay
+// connected and get the new selection from the import of the short client.
+func selectVariants(worktree *server.Worktree, read properties.Properties) error {
+	rootPath := worktree.Root
+	prepareErr := sources.Prepare(rootPath, worktree.CacheDir, read)
 	if !server.Opened(worktree.CacheDir) {
 		return prepareErr
 	}
@@ -75,7 +102,7 @@ func Set(rootPath, name string) error {
 	if err := client.StartWatch(); err != nil {
 		fmt.Fprintf(os.Stderr, "kotlin-lsp-android: idle stop: %v\n", err)
 	}
-	workspace := lsp.Workspace{Root: rootPath, Projects: sources.Projects(rootPath, worktree.CacheDir, read.JavaHome)}
+	workspace := lsp.Workspace{Root: rootPath, Projects: sources.Projects(rootPath, worktree.CacheDir, read)}
 	// Other clients of the root can start during the import.
 	worktree.Close()
 	if client.StartsImport {

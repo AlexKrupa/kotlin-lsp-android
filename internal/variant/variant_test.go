@@ -142,7 +142,7 @@ func openEditor(t *testing.T, rootPath string) editor {
 	t.Cleanup(func() { input.Close() })
 	imported := make(chan bool, 10)
 	editor := editor{cacheDir: worktree.CacheDir, ended: make(chan error, 1)}
-	workspace := lsp.Workspace{Root: rootPath, Projects: sources.Projects(rootPath, worktree.CacheDir, "")}
+	workspace := lsp.Workspace{Root: rootPath, Projects: sources.Projects(rootPath, worktree.CacheDir, properties.Properties{})}
 	go func() {
 		editor.ended <- proxy.Run(clientIn, io.Discard, importObserver{client, imported}, workspace)
 	}()
@@ -402,5 +402,29 @@ func TestSetKeepsNewClientsOutUntilPrepareEnds(t *testing.T) {
 	}
 	if err := <-opened; err != nil {
 		t.Errorf("OpenWorktree returned error: %v", err)
+	}
+}
+
+func TestRefreshImportsNewSelectionOnce(t *testing.T) {
+	rootPath, cacheDir := newRoot(t)
+	oldMark, report := filepath.Join(cacheDir, "variant-selection-old"), filepath.Join(rootPath, "report")
+	fakeGradlew(t, rootPath, "echo run >> "+report+"; echo new > "+filepath.Join(cacheDir, "variant-selection.json")+"; rm "+oldMark)
+	editor := openEditor(t, rootPath)
+	if err := os.WriteFile(oldMark, nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	for range 2 {
+		if err := Refresh(rootPath); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	if got := readFile(t, report); got != "run\n" {
+		t.Errorf("Gradle runs = %q, want one", got)
+	}
+	editor.assertConnected(t)
+	if got := initializedVariants(t, rootPath); len(got) != 2 {
+		t.Errorf("the server got %d clients, want the editor and one short client", len(got))
 	}
 }

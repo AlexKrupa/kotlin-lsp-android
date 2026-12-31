@@ -87,6 +87,8 @@ func fillMainCache(t *testing.T, mainRoot string) string {
 	writeFile(t, filepath.Join(mainCache, "library-sources", "workspace.json"), paths)
 	writeFile(t, filepath.Join(mainCache, "library-sources", "gradle-scripts.json"), paths)
 	writeFile(t, filepath.Join(mainCache, "variants.json"), `{"modules":{}}`)
+	writeFile(t, filepath.Join(mainCache, "variant-selection.json"), "{}")
+	writeFile(t, filepath.Join(mainCache, "variant-selection-old"), ":app")
 	writeFile(t, filepath.Join(mainCache, "variant"), "demoDebug\n")
 	writeFile(t, filepath.Join(mainCache, "library-sources", "modules.json"), paths)
 	writeFile(t, filepath.Join(mainCache, "library-sources", "r-classes", "a.jar"), "jar")
@@ -165,7 +167,9 @@ func TestCopyCacheReplacesPathsOfMainWorktree(t *testing.T) {
 			}
 		}
 	}
-	for _, name := range []string{"variants.json", "variant", "library-sources/r-classes/a.jar"} {
+	for _, name := range []string{
+		"variants.json", "variant", "variant-selection.json", "variant-selection-old", "library-sources/r-classes/a.jar",
+	} {
 		if !exists(filepath.Join(cacheDir, name)) {
 			t.Fatalf("%s is not copied", name)
 		}

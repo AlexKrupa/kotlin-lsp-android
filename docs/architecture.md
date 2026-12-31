@@ -22,11 +22,11 @@ flowchart LR
 
 | Process | Work |
 | --- | --- |
-| Proxy | Finds the root and copies the LSP messages. It adds the projects to `initialize` and sets `rootPath`, `rootUri`, and `workspaceFolders` to the root, so that all clients of the root share one index folder. It also adds the settings of the root to `initialize`: the cache folder, the variant, and the JDK. It saves the result of each import that the server reports, and shows the problems of the last import once. After an import, it gives the new libraries to the server, see [New libraries](#new-libraries). It replaces locations in `R.java` with the XML. At the `initialize` response, it saves the index folder and reads `server.log` for a file watcher failure. After a failure, it stops the server and sends the error to the client. If no server runs, it starts one. The Gradle run of a worktree is before this start, so the clients of other worktrees do not wait for it. After a failed import, it starts the next import. |
+| Proxy | Finds the root and copies the LSP messages. It adds the projects to `initialize` and sets `rootPath`, `rootUri`, and `workspaceFolders` to the root, so that all clients of the root share one index folder. It also adds the settings of the root to `initialize`: the cache folder, the variant, a hash of the variant selection, `all-variants`, and the JDK. It saves the result of each import that the server reports, and shows the problems of the last import once. After an import, it gives the new libraries to the server, see [New libraries](#new-libraries). If the import found an old variant selection, it selects the variants again, see [Variant selection](#variant-selection). It replaces locations in `R.java` with the XML. At the `initialize` response, it saves the index folder and reads `server.log` for a file watcher failure. After a failure, it stops the server and sends the error to the client. If no server runs, it starts one. The Gradle run of a worktree is before this start, so the clients of other worktrees do not wait for it. After a failed import, it starts the next import. |
 | kotlin-lsp server | Analyzes the Kotlin code. It opens the workspace of a worktree at its first client and closes it, with its index, after the last one. Its environment is from the client that started it, without the cache folder, the variant, and the JDK of the root. It reads the library sources from `workspace.json`. It runs with `MallocLargeCache=0`, so that macOS does not keep the large memory blocks that the server frees. |
 | Seed | At the first start of a new linked worktree, copies the cache folder of the main worktree and replaces its paths. The index comes from the main worktree too, see [Index of a new worktree](#index-of-a-new-worktree). |
 | `variant set` | Saves the variant and starts the separate Gradle run. If the server in `<key>/server` still runs, it then connects a short client with the new variant. kotlin-lsp starts an import when the settings in `initialize` change, and all clients of the root get its result. The short client compares its settings with `<key>/settings`. If they are different, it waits for the end of the import and of its indexing. With no such server, no client starts. |
-| Gradle run | Runs the init script `gradle/lsp-library-sources.gradle`: before the first client of a worktree connects, at `variant set`, and in each server import. The separate run holds the lock of the root and uses its own copy of the script. It writes the library sources, the variants, the list of the resource folders, and the `R` classes of the libraries. In the server import, it gives each Android module a `compileKotlin` task with the Kotlin compiler options of the selected variant, and makes kotlin-lsp also read the dynamic feature and test modules. |
+| Gradle run | Runs the init script `gradle/lsp-library-sources.gradle`: before the first client of a worktree connects, at `variant set`, after an import that found an [old selection](#old-selection), and in each server import. The separate run holds the lock of the root and uses its own copy of the script. It selects the variant of each Android module, and writes the library sources, the variants, the list of the resource folders, and the `R` classes of the libraries. In the server import, it gives each Android module a `compileKotlin` task with the Kotlin compiler options of the selected variant, and makes kotlin-lsp also read the dynamic feature and test modules. |
 | Watch process | Stops the server after the `idle-stop` time with no client, 1 hour by default. Stops it within a minute if no client is connected and none of its worktrees exists. Writes the init script again when a kernel event (`kqueue`) reports a change of the server folder, because kotlin-lsp deletes the script after each import. Updates `R.java` after a change of a resource or of `modules.json`. Removes old caches, see [Removal of old caches](#removal-of-old-caches). |
 | Neovim plugin | Starts the client again after the server closes the connection, opens `jar:` buffers, moves library locations to sources, and does the name lookup in `.gradle.kts` files. The lookup uses the Gradle script model, which the plugin writes with `kotlin-lsp script-model` after each import. |
 | Claude Code plugin | Starts the proxy for `.kt` and `.kts` files. |
@@ -55,12 +55,14 @@ git common folder.
 | `<key>/root` | The root path, for the cleanup |
 | `<key>/server` | The key and the process ID of the server that the last client connected to |
 | `<key>/copy-server` | The key and the process ID of the last server that opened the index only to copy it for another worktree |
-| `<key>/settings` | The settings of the last client, which it sends in `initialize`: the cache folder, the variant, and the JDK |
+| `<key>/settings` | The settings of the last client, which it sends in `initialize`: the cache folder, the variant, a hash of the variant selection, `all-variants`, and the JDK |
 | `<key>/index` | The index folder of kotlin-lsp for the root |
 | `<key>/import` | The result of the last Gradle import of the server: `succeeded`, `failed`, or `without-script` if the init script did not complete. kotlin-lsp reports the end of an import only to the client of the root that is connected for the longest time. This client writes the file. `variant set` waits for it, and the other clients read it. |
 | `<key>/lsp-library-sources.gradle` | The init script of the separate Gradle run |
 | `<key>/variant` | The variant that `variant set` saved |
-| `<key>/variants.json` | The variants of each module |
+| `<key>/variants.json` | The variants of each module, and the selected one |
+| `<key>/variant-selection.json` | The variants that the import keeps in each module. See [Variant selection](#variant-selection). |
+| `<key>/variant-selection-old` | Exists if an import found that the selection is old. It has the reasons. |
 | `<key>/library-sources/workspace.json` | The libraries with their sources, for the server |
 | `<key>/library-sources/workspace-next.json` | The libraries of the last server import, if they are different from `workspace.json`. See [New libraries](#new-libraries). |
 | `<key>/library-sources/gradle-scripts.json` | The Gradle script model |
@@ -135,6 +137,49 @@ Then it deletes the old files.
 
 A cache folder with no `root` file is from a much older version and stays. If its server does not run,
 you can delete it by hand.
+
+## Variant selection
+
+The LSP uses one variant of each Android module. The separate Gradle run configures all variants and
+selects from them. The server import turns off all variants that the selection does not need, so it
+takes less time.
+
+| Module | Variant |
+| --- | --- |
+| App | The variant of `variant set`, if the app has it. Else the default variant of AGP: the build type with `isDefault`, the most flavors with `isDefault`, the build type `testBuildType` or `debug`, then the names in alphabetical order. |
+| Module that an app or its tests need | The variant that Gradle resolves for the app |
+| Dynamic feature or test module | The variant with the name of the app variant. Else the variant of `variant set`, or its own default. |
+| Other library | The variant of `variant set`, or its own default. The modules that it needs get the variants that Gradle resolves. |
+
+- If modules need different variants of one library, the import configures all of them. The LSP uses the
+  one that the first app needs.
+- A test module can test an app variant that the LSP does not use, for example `:benchmarks` of
+  nowinandroid. The import does not keep that app variant, because it needs one more variant of each
+  library.
+- A dependency on a configuration that the build added, for example
+  `project(path = ":lib", configuration = "testArtifacts")`, does not tell which variant it needs. The
+  import then keeps all variants of that module.
+- The run resolves the project dependencies with an internal API of Gradle. If the API does not work,
+  the import keeps all variants, and the editor shows an error.
+
+### Old selection
+
+The import compares the modules with the saved selection. The selection is old in these cases:
+
+- An Android module is new, or its build types, flavors, or defaults changed.
+- The build turned off a variant that the selection keeps.
+- A project dependency does not resolve, and it did resolve in the separate run.
+
+The import then configures all variants of the new and changed modules, and writes
+`variant-selection-old`. A module whose kept variant the build turned off has no variant in this import.
+A new `runtimeOnly` dependency does not make the selection old, because the import resolves only the
+compile classpaths.
+
+After the import and its indexing, the proxy starts the separate run again. If
+the selection is different, a short client starts one more import, as for `variant set`.
+
+The first client of a worktree also starts the separate run if the selection is old or missing. Each
+client starts it if `all-variants` changed.
 
 ## Kotlin compiler options
 

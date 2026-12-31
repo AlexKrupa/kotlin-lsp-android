@@ -20,9 +20,14 @@ import java.util.zip.ZipEntry
 import java.util.zip.ZipFile
 import java.util.zip.ZipOutputStream
 import org.gradle.api.artifacts.ArtifactCollection
+import org.gradle.api.artifacts.component.ComponentSelector
 import org.gradle.api.artifacts.component.ModuleComponentIdentifier
 import org.gradle.api.artifacts.component.ProjectComponentIdentifier
+import org.gradle.api.artifacts.component.ProjectComponentSelector
 import org.gradle.api.artifacts.result.ResolvedArtifactResult
+import org.gradle.api.artifacts.result.ResolvedComponentResult
+import org.gradle.api.artifacts.result.ResolvedVariantResult
+import org.gradle.api.artifacts.result.UnresolvedDependencyResult
 import org.gradle.api.artifacts.type.ArtifactTypeDefinition
 import org.gradle.api.attributes.Category
 import org.gradle.api.attributes.DocsType
@@ -142,13 +147,386 @@ class LspRoots {
 
 class LspVariants {
     // The rule of the kotlin-lsp import, so that both select the same variant.
-    static String select(List<String> names, String requested) {
+    static String select(Collection<String> names, String requested) {
         if (requested in names) {
             return requested
         }
         def ordered = names.sort(false) { it.contains('debug') ? 0 : 1 }
         def shortest = ordered*.length().min()
         return ordered.find { it.length() == shortest }
+    }
+
+    // The rule of `VariantModelImpl.computeDefaultVariant` of AGP, so that Android Studio selects the same
+    // variant.
+    static String defaultOf(Object android, Collection<Object> variants) {
+        def buildType = android.buildTypes.findAll { it.isDefault() }*.name.min()
+        def flavors = android.productFlavors.findAll { it.isDefault() }.groupBy { it.dimension }
+            .collectEntries { dimension, defaults -> [dimension, defaults*.name.min()] }
+        def testedBuildType = testBuildType(android) ?: 'debug'
+        def rank = { variant ->
+            [
+                variant.buildType == buildType ? 0 : 1,
+                -variant.productFlavors.count { it.second == flavors[it.first] },
+                variant.buildType == testedBuildType ? 0 : 1,
+                variant.buildType,
+            ] + variant.productFlavors*.second
+        }
+        return variants.min { first, second ->
+            [rank(first), rank(second)].transpose().findResult { (it[0] <=> it[1]) ?: null } ?: 0
+        }?.name
+    }
+
+    static String testBuildType(Object android) {
+        return android.hasProperty('testBuildType') ? android.testBuildType : null
+    }
+}
+
+class LspAndroidModule {
+    Project project
+    String pluginId
+    String requested
+    // The variants that the build configured.
+    final Map<String, Object> variants = new LinkedHashMap<String, Object>()
+
+    String getPath() {
+        return project.buildTreePath
+    }
+
+    Object getAndroid() {
+        return project.extensions.getByName('android')
+    }
+
+    String variantWith(String... names) {
+        return names.find { it in variants.keySet() } ?: LspVariants.defaultOf(android, variants.values())
+    }
+
+    // All that decides which variants exist, and which one is the default. The DSL cannot change after
+    // `finalizeDsl`.
+    String getSignature() {
+        return JsonOutput.toJson([
+            plugin       : pluginId,
+            requested    : requested,
+            buildTypes   : signatureOf(android.buildTypes) { it.name },
+            dimensions   : android.flavorDimensions.toList(),
+            flavors      : signatureOf(android.productFlavors) { "$it.dimension:$it.name" },
+            testBuildType: LspVariants.testBuildType(android),
+        ])
+    }
+
+    private static List<String> signatureOf(Collection<Object> types, Closure<Object> nameOf) {
+        return types.collect { nameOf(it) + (it.isDefault() ? ' (default)' : '') }.sort()
+    }
+}
+
+// The variant that the LSP uses in each Android module. The separate run configures all variants, selects
+// from them, and saves the selection. The import turns off all variants that the selection does not need.
+class LspVariantSelection {
+    static final String APPLICATION = 'com.android.application'
+    static final String TEST = 'com.android.test'
+    static final String LOST_WITH_ALL_VARIANTS = 'a faster import, because it configures all variants'
+
+    private static final Logger LOGGER = Logging.getLogger(LspVariantSelection)
+
+    // For builds that fail if a variant is turned off.
+    boolean usesAllVariants
+    boolean isSeparateRun
+    LspInternalApis internalApis
+    private Map<String, Object> saved
+    private final Map<String, LspAndroidModule> modules = new TreeMap<String, LspAndroidModule>()
+    // All builds of the tree share this, because an app can need a module of another build. The class of
+    // a module can be different in each build, so the code below does not name it.
+    private Map<String, Object> shared
+    private final Deque<List<String>> pending = new ArrayDeque<List<String>>()
+
+    void connect(Gradle rootGradle, String outputDir) {
+        def properties = rootGradle.extensions.extraProperties
+        if (!properties.has('lspVariantSelection')) {
+            properties.set('lspVariantSelection', [
+                modules          : new TreeMap<String, Object>(),
+                kept             : new TreeMap<String, Set<String>>(),
+                // The modules that a dependency needs with no variant name.
+                unnamedNeeds     : new TreeSet<String>(),
+                findsVariantNames: false,
+                unresolved       : new TreeSet<String>(),
+                isComplete       : true,
+                isSelecting      : false,
+            ])
+        }
+        shared = properties.get('lspVariantSelection') as Map<String, Object>
+        def file = outputDir == null ? null : new File(outputDir, 'variant-selection.json')
+        if (!isSeparateRun && !usesAllVariants && file?.isFile()) {
+            saved = new JsonSlurper().parse(file) as Map<String, Object>
+        }
+    }
+
+    void add(LspAndroidModule module) {
+        modules[module.path] = module
+        shared.modules[module.path] = module
+        def androidComponents = module.project.extensions.getByName('androidComponents')
+        androidComponents.onVariants(androidComponents.selector().all(), { module.variants[it.name] = it } as Action)
+        if (saved == null) {
+            return
+        }
+        // This late, the callback runs after most callbacks of the build, which can also turn variants on or off.
+        androidComponents.finalizeDsl({
+            androidComponents.beforeVariants(androidComponents.selector().all(), { builder ->
+                def kept = savedModule(module)?.kept
+                if (kept && !(builder.name in kept)) {
+                    builder.enable = false
+                }
+            } as Action)
+        } as Action)
+    }
+
+    // Null for a module that is new or changed since the separate run.
+    private Map<String, Object> savedModule(LspAndroidModule module) {
+        def found = saved?.modules?.get(module.path)
+        return found?.signature == module.signature ? found : null
+    }
+
+    // A callback of the build can turn on more variants than the kept ones.
+    private boolean isCurrent(LspAndroidModule module) {
+        def kept = savedModule(module)?.kept
+        return kept ? module.variants.keySet().containsAll(kept) : kept != null && module.variants.isEmpty()
+    }
+
+    String selected(LspAndroidModule module) {
+        if (usesAllVariants || !(isSeparateRun || isCurrent(module))) {
+            return LspVariants.select(module.variants.keySet(), module.requested)
+        }
+        return (isSeparateRun ? shared.kept[module.path] : savedModule(module).kept)?.find()
+    }
+
+    List<String> allVariants(LspAndroidModule module) {
+        return (isCurrent(module) ? savedModule(module).variants : module.variants.keySet()).toList()
+    }
+
+    // The import of kotlin-lsp must not select another one of these variants.
+    List<LspAndroidModule> modulesWithUnusedVariants() {
+        return modules.values().findAll { it.variants.size() > 1 && isCurrent(it) }
+    }
+
+    List<String> changedModules() {
+        return usesAllVariants ? [] : modules.values().findAll { !isCurrent(it) }*.path
+    }
+
+    // The dependencies on projects that also did not resolve with all variants.
+    List<String> knownUnresolvedProjects() {
+        return saved?.unresolved ?: []
+    }
+
+    // The editor shows only the problems that an import wrote.
+    List<Map<String, String>> savedProblems() {
+        return (saved?.problems ?: []).collect { new LinkedHashMap<String, String>(it) }
+    }
+
+    String toText() {
+        return LspFiles.toText([
+            allVariants: usesAllVariants,
+            modules    : usesAllVariants ? [:] : shared.modules.collectEntries { path, module ->
+                def kept = shared.kept[path] ?: []
+                def variants = module.variants.keySet()
+                [path, [signature: module.signature, variants: variants, kept: shared.isComplete ? kept : (kept + variants).unique()]]
+            },
+            unresolved : shared.unresolved,
+            problems   : internalApis.problems.findAll { it.lost == LOST_WITH_ALL_VARIANTS },
+        ])
+    }
+
+    // The resolution of a module can evaluate another build, which calls this again. The first call then
+    // also selects the variants of the other build.
+    void selectVariants() {
+        if (shared.isSelecting) {
+            return
+        }
+        shared.isSelecting = true
+        def selectedPaths = new HashSet<String>(shared.kept.keySet())
+        try {
+            while (true) {
+                // The build can turn off all variants of a module.
+                def added = shared.modules.values().findAll { it.variants && !(it.path in selectedPaths) }
+                if (added.isEmpty()) {
+                    return
+                }
+                selectedPaths.addAll(added*.path)
+                select(added)
+            }
+        } catch (Throwable e) {
+            LOGGER.warn('kotlin-lsp-android: cannot select the variants. The import configures all of them.', e)
+            shared.isComplete = false
+            shared.modules.values().findAll { it.variants && !shared.kept[it.path] }.each {
+                shared.kept[it.path] = [LspVariants.select(it.variants.keySet(), it.requested)]
+            }
+        } finally {
+            shared.isSelecting = false
+        }
+    }
+
+    private void select(Collection<Object> added) {
+        def (apps, others) = added.split { it.pluginId == APPLICATION }
+        apps.each { keep(it.path, it.variantWith(it.requested)) }
+        // Before the modules that only the tests of a library need, so that the variant of the app is first.
+        apps.each { keepNeeds(it.path, shared.kept[it.path].first(), true) }
+        followNeeds()
+
+        def (libraries, features) = others.split { it.pluginId == 'com.android.library' }
+        features.each { module ->
+            def app = apps.find { isPartOf(module, it) }
+            keep(module.path, module.variantWith(app == null ? null : shared.kept[app.path].first(), module.requested))
+            followNeeds()
+        }
+
+        def unused = libraries.findAll { !shared.kept[it.path] }
+        def needed = unused.collectMany { needs(it.path, it.variantWith(it.requested), false)*.first() } as Set
+        def (inner, outer) = unused.split { it.path in needed }
+        (outer + inner).each {
+            if (!shared.kept[it.path]) {
+                keep(it.path, it.variantWith(it.requested))
+                followNeeds()
+            }
+        }
+        keepUnnamedNeeds()
+    }
+
+    // The variants that have a name are first, because the LSP uses the first one.
+    private void keepUnnamedNeeds() {
+        if (shared.unnamedNeeds && !shared.findsVariantNames) {
+            internalApis.call(product: 'AGP', lost: LOST_WITH_ALL_VARIANTS, api: 'VariantAttr') {
+                throw new LspWrongResult('No variant of an Android module has a VariantAttr')
+            }
+            shared.isComplete = false
+        }
+        while (shared.unnamedNeeds) {
+            def path = shared.unnamedNeeds.pollFirst()
+            shared.modules[path].variants.keySet().each { keep(path, it) }
+            followNeeds()
+        }
+    }
+
+    private static boolean isPartOf(Object module, Object app) {
+        if (module.project.rootProject != app.project.rootProject) {
+            return false
+        }
+        if (module.pluginId == TEST) {
+            return module.android.targetProjectPath == app.project.path
+        }
+        return module.project.path in app.android.dynamicFeatures
+    }
+
+    private void keep(String path, String variant) {
+        if (shared.kept.computeIfAbsent(path) { new LinkedHashSet<String>() }.add(variant)) {
+            pending.add([path, variant])
+        }
+    }
+
+    private void keepNeeds(String path, String variant, boolean withRuntime) {
+        needs(path, variant, withRuntime).each { neededPath, neededVariant -> keep(neededPath, neededVariant) }
+    }
+
+    private void followNeeds() {
+        while (!pending.isEmpty()) {
+            def (path, variant) = pending.remove()
+            keepNeeds(path, variant, false)
+        }
+    }
+
+    // Returns the path and the variant of each module that the variant and its tests need.
+    private Collection<List<String>> needs(String path, String variantName, boolean withRuntime) {
+        def module = shared.modules[path]
+        def variant = module.variants[variantName]
+        def needs = new LinkedHashSet<List<String>>()
+        def isResolved = internalApis.call(
+            product: "Gradle ${module.project.gradle.gradleVersion}",
+            lost: LOST_WITH_ALL_VARIANTS,
+            api: 'ProjectState.applyToMutableState',
+            otherwise: false,
+        ) {
+            module.project.owner.applyToMutableState {
+                ([variant] + variant.nestedComponents).each { component ->
+                    addNeeds(module, component.compileConfiguration, needs)
+                    if (withRuntime) {
+                        addNeeds(module, component.runtimeConfiguration, needs)
+                    }
+                }
+            }
+            return true
+        }
+        if (!isResolved) {
+            shared.isComplete = false
+        }
+        return needs
+    }
+
+    private void addNeeds(Object module, Configuration configuration, Set<List<String>> needs) {
+        def root = configuration.incoming.resolutionResult.rootComponent.get()
+        shared.unresolved.addAll(unresolvedProjects(root))
+        walkProjects(root) { source, dependency ->
+            if (dependency instanceof UnresolvedDependencyResult || !(dependency.selected.id instanceof ProjectComponentIdentifier)) {
+                return false
+            }
+            if (dependency.selected.id == root.id) {
+                return false
+            }
+            def path = dependency.selected.id.buildTreePath
+            def neededVariant = variantName(dependency.resolvedVariant)
+            // The app variant of a test module can be a release variant, and it needs that variant of all
+            // libraries.
+            if (module.pluginId == TEST && shared.modules[path]?.pluginId == APPLICATION) {
+                if (!(neededVariant in shared.kept[path])) {
+                    shared.unresolved.add(edge(module.path, dependency.requested))
+                }
+                return false
+            }
+            if (neededVariant != null) {
+                needs.add([path, neededVariant])
+            } else if (shared.modules[path] != null) {
+                shared.unnamedNeeds.add(path)
+            }
+            return true
+        }
+    }
+
+    // `visit` gets each dependency of each project once. It returns whether to continue with the
+    // dependencies of the project that it selected.
+    private static void walkProjects(ResolvedComponentResult root, Closure<Boolean> visit) {
+        def seen = new HashSet<Object>([root.id])
+        def components = new ArrayDeque<ResolvedComponentResult>([root])
+        while (!components.isEmpty()) {
+            def component = components.remove()
+            component.dependencies.each { dependency ->
+                if (visit(component, dependency) && seen.add(dependency.selected.id)) {
+                    components.add(dependency.selected)
+                }
+            }
+        }
+    }
+
+    // Null for a module that is not an Android module, and for a configuration that the build added.
+    private String variantName(ResolvedVariantResult variant) {
+        def attribute = variant.attributes.keySet().find { it.name == 'com.android.build.gradle.internal.attributes.VariantAttr' }
+        if (attribute == null) {
+            return null
+        }
+        shared.findsVariantNames = true
+        return variant.attributes.getAttribute(attribute).toString()
+    }
+
+    static List<String> unresolvedProjects(ResolvedComponentResult root) {
+        def unresolved = new TreeSet<String>()
+        walkProjects(root) { source, dependency ->
+            if (!(dependency instanceof UnresolvedDependencyResult)) {
+                return dependency.selected.id instanceof ProjectComponentIdentifier
+            }
+            if (dependency.attempted instanceof ProjectComponentSelector) {
+                unresolved.add(edge(source.id.buildTreePath, dependency.attempted))
+            }
+            return false
+        }
+        return unresolved.toList()
+    }
+
+    private static String edge(String sourcePath, ComponentSelector target) {
+        return "The dependency of $sourcePath on ${target.displayName}".toString()
     }
 }
 
@@ -199,6 +577,9 @@ abstract class LspLibrarySourcesModuleTask extends DefaultTask {
     @Optional
     abstract Property<String> getSelectedVariant()
 
+    @Input
+    abstract SetProperty<String> getUnresolvedProjects()
+
     @OutputFile
     abstract RegularFileProperty getModuleFile()
 
@@ -214,6 +595,7 @@ abstract class LspLibrarySourcesModuleTask extends DefaultTask {
                 gradleApis : gradleApis(),
                 classesJars: classesJars.files*.absolutePath,
                 sourceSets : sourceSets.get(),
+                unresolved : unresolvedProjects.get(),
             ])
         } catch (Throwable e) {
             logger.warn("kotlin-lsp-android: cannot write the libraries of ${modulePath.get()}. The old files stay.", e)
@@ -308,6 +690,17 @@ abstract class LspLibrarySourcesTask extends DefaultTask {
     @Input
     abstract Property<Boolean> getIsServerImport()
 
+    // Only in the separate run.
+    @Input
+    @Optional
+    abstract Property<String> getSelectionText()
+
+    @Input
+    abstract ListProperty<String> getChangedModules()
+
+    @Input
+    abstract ListProperty<String> getKnownUnresolvedProjects()
+
     @Internal
     abstract Property<String> getOutputDir()
 
@@ -333,6 +726,7 @@ abstract class LspLibrarySourcesTask extends DefaultTask {
             LspFiles.writeAtomically(new File(fragments, fragmentName), fragment())
             withLock(new File(fragments, '.lock')) {
                 merge(new File(outputDir.get()), librarySources, fragments)
+                writeVariantSelection()
             }
         } catch (Throwable e) {
             logger.warn("kotlin-lsp-android: cannot write the library sources of ${buildPath.get()}. The old files stay.", e)
@@ -358,6 +752,22 @@ abstract class LspLibrarySourcesTask extends DefaultTask {
             ['libraries', 'sdks', 'gradleApis'].each { LspRoots.addAll(fragment[it], module[it]) }
         }
         return fragment
+    }
+
+    // The proxy starts the separate run again if the import wrote `variant-selection-old`.
+    void writeVariantSelection() {
+        def oldMark = new File(outputDir.get(), 'variant-selection-old')
+        if (!isServerImport.get()) {
+            LspFiles.writeTextAtomically(new File(outputDir.get(), 'variant-selection.json'), selectionText.get())
+            oldMark.delete()
+            return
+        }
+        def unresolved = moduleFiles.files.findAll { it.exists() }.collectMany { new JsonSlurper().parse(it).unresolved ?: [] }
+        def changes = changedModules.get().collect { "The variants of $it are new or changed" } +
+            (unresolved.toSet() - knownUnresolvedProjects.get()).collect { "$it does not resolve" }
+        if (changes) {
+            LspFiles.writeTextAtomically(oldMark, changes.join('\n') + '\n')
+        }
     }
 
     // Other builds of the tree can merge in this JVM at the same time. The file lock only
@@ -614,6 +1024,9 @@ boolean isSeparateRun(Gradle gradle) {
 @Field
 final LspInternalApis internalApis = new LspInternalApis()
 
+@Field
+final LspVariantSelection variantSelection = new LspVariantSelection(internalApis: internalApis)
+
 void registerModuleTask(Project project, Action<LspLibrarySourcesModuleTask> configure) {
     def moduleTask = project.tasks.register('lspLibrarySourcesModule', LspLibrarySourcesModuleTask) { task ->
         try {
@@ -636,26 +1049,27 @@ void registerModuleTask(Project project, Action<LspLibrarySourcesModuleTask> con
 }
 
 // Returns the selected variant, or no value for a module with no variants.
-Provider<String> registerAndroidModuleTask(Project project) {
-    def variants = new LinkedHashMap<String, Object>()
+Provider<String> registerAndroidModuleTask(Project project, String pluginId) {
     def androidComponents = project.extensions.getByName('androidComponents')
-    androidComponents.onVariants(androidComponents.selector().all(), { variant ->
-        variants[variant.name] = variant
-    } as Action)
     def requested = project.providers.gradleProperty('lsp.android.variant')
         .orElse(project.providers.systemProperty('lsp.android.variant'))
         .orElse(project.providers.environmentVariable('LSP_ANDROID_VARIANT'))
-    def selectedVariant = project.provider { LspVariants.select(variants.keySet().toList(), requested.getOrNull()) }
+    def module = new LspAndroidModule(project: project, pluginId: pluginId, requested: requested.getOrNull())
+    variantSelection.add(module)
+    def selectedVariant = project.provider { variantSelection.selected(module) }
     registerModuleTask(project) { task ->
         def selected = selectedVariant.getOrNull()
-        task.variants.set(variants.keySet().toList())
+        task.variants.set(variantSelection.allVariants(module))
         task.selectedVariant.set(selected)
-        def variant = variants[selected]
+        def variant = module.variants[selected]
         def components = variant == null ? [] : [variant] + variant.nestedComponents
         task.sourceSets.set(sourceSets(project, variant))
         components.each { component ->
             def configuration = component.compileConfiguration
             def isMain = component == variant
+            if (!variantSelection.isSeparateRun && !variantSelection.usesAllVariants) {
+                task.unresolvedProjects.addAll(configuration.incoming.resolutionResult.rootComponent.map { LspVariantSelection.unresolvedProjects(it) })
+            }
             def classpath = configuration.incoming.artifactView { view ->
                 view.attributes { it.attribute(ArtifactTypeDefinition.ARTIFACT_TYPE_ATTRIBUTE, 'jar') }
                 view.componentFilter { it instanceof ModuleComponentIdentifier }
@@ -902,10 +1316,10 @@ void addSkippedModulesToImport(Gradle gradle) {
     }
 }
 
-Object callImportPlugin(Project project, String function, Closure action) {
+Object callImportPlugin(Project project, String function, String lost = LOST_WITH_SKIPPED_MODULES, Closure action) {
     return internalApis.call(
         product: 'kotlin-lsp',
-        lost: LOST_WITH_SKIPPED_MODULES,
+        lost: lost,
         api: "AndroidVariants.$function",
     ) {
         def plugin = project.gradle.plugins.find { it.class.name == 'com.jetbrains.ls.imports.gradle.IdeaGradleLspPlugin' }
@@ -913,6 +1327,16 @@ Object callImportPlugin(Project project, String function, Closure action) {
             throw new LspWrongResult('The import plugin is missing')
         }
         return action(plugin.class.classLoader.loadClass('com.jetbrains.ls.imports.gradle.model.builder.android.AndroidVariants'))
+    }
+}
+
+// The import of kotlin-lsp selects from all variants that it collected.
+void removeUnusedVariantsFromImport() {
+    variantSelection.modulesWithUnusedVariants().each { module ->
+        callImportPlugin(module.project, 'getAndroidVariants', 'the variant that the app uses, in a module with several variants') {
+            def variants = it.getMethod('getAndroidVariants', Project).invoke(null, module.project)
+            variants.retainAll { variant -> variant.name == variantSelection.selected(module) }
+        }
     }
 }
 
@@ -1079,11 +1503,17 @@ gradle.rootProject { root ->
         try {
             task.buildPath.set(root.buildTreePath)
             task.isServerImport.set(!isSeparateRun(root.gradle))
+            if (isSeparateRun(root.gradle)) {
+                task.selectionText.set(root.provider { variantSelection.toText() })
+            } else {
+                task.changedModules.set(root.provider { variantSelection.changedModules() })
+                task.knownUnresolvedProjects.set(variantSelection.knownUnresolvedProjects())
+            }
             task.outputDir.set(root.providers.environmentVariable('KOTLIN_LSP_ANDROID_OUTPUT'))
             task.gradleUserHome.set(root.gradle.gradleUserHomeDir.absolutePath)
             task.gradleHome.set(root.gradle.gradleHomeDir?.absolutePath)
             // The configuration cache stores the value, after all calls of internal APIs.
-            task.problems.set(root.provider { internalApis.problems })
+            task.problems.set(root.provider { (variantSelection.savedProblems() + internalApis.problems).unique() })
             task.gradleSources.set(root.providers.environmentVariable('KOTLIN_LSP_GRADLE_SOURCES'))
             // The separate run starts the task only in the root build. The import starts it in
             // each build.
@@ -1096,6 +1526,10 @@ gradle.rootProject { root ->
         }
     }
 }
+
+variantSelection.isSeparateRun = isSeparateRun(gradle)
+variantSelection.usesAllVariants = System.getenv('KOTLIN_LSP_ANDROID_ALL_VARIANTS') == 'true'
+variantSelection.connect(rootOf(gradle), System.getenv('KOTLIN_LSP_ANDROID_OUTPUT'))
 
 // The APIs below need Gradle 9. An older Gradle gets none of the features, and its import still works.
 if (org.gradle.util.GradleVersion.current() < org.gradle.util.GradleVersion.version('9.0')) {
@@ -1113,6 +1547,13 @@ if (org.gradle.util.GradleVersion.current() < org.gradle.util.GradleVersion.vers
 
 internalApis.shareProblems(rootOf(gradle))
 hideRClassesFromTasks(gradle)
+gradle.projectsEvaluated {
+    if (!variantSelection.isSeparateRun) {
+        removeUnusedVariantsFromImport()
+    } else if (!variantSelection.usesAllVariants) {
+        variantSelection.selectVariants()
+    }
+}
 addSkippedModulesToImport(gradle)
 
 gradle.allprojects { project ->
@@ -1127,7 +1568,7 @@ gradle.allprojects { project ->
     (['com.android.application', 'com.android.library'] + SKIPPED_PLUGINS).each { pluginId ->
         project.pluginManager.withPlugin(pluginId) {
             try {
-                def selectedVariant = registerAndroidModuleTask(project)
+                def selectedVariant = registerAndroidModuleTask(project, pluginId)
                 addKotlinCompilerOptions(project, selectedVariant)
             } catch (Throwable e) {
                 project.logger.warn("kotlin-lsp-android: cannot add the libraries of ${project.buildTreePath}", e)

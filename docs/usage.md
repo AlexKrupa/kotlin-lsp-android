@@ -28,13 +28,19 @@ change. `variant list` fails until the first Gradle run of the root ends. The se
 during `set`. All clients of the root stay connected and get the new variant. Other worktrees keep
 their variant.
 
+With no `variant set`, each app has the default variant of its build, as in Android Studio. To change it,
+use `isDefault` in the build script. After `variant set <name>`, each app that has the variant gets it.
+The libraries get the variants that the app uses, so their variant can have another name. For the full
+rules, see [Variant selection](architecture.md#variant-selection).
+
 The variant also applies if the Gradle run or the import fails. The command then shows the error, and
 kotlin-lsp imports again after the fix.
 
 ## Warm-up
 
 `kotlin-lsp warmup` starts the server of the root of the current folder and waits for the import and
-the indexing. To run it at each `cd` in fish, put this in `~/.config/fish/conf.d/`:
+the indexing. If the import found an [old variant selection](architecture.md#old-selection), it also
+waits for one more Gradle run and import. To run it at each `cd` in fish, put this in `~/.config/fish/conf.d/`:
 
 ```fish
 function __kotlin_lsp_warmup --on-variable PWD

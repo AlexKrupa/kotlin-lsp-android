@@ -43,6 +43,9 @@ const gradlew = `#!/bin/sh
 folder="$KOTLIN_LSP_ANDROID_OUTPUT/library-sources"
 mkdir -p "$folder"
 echo '{}' > "$folder/workspace.json"
+echo run >> "$KOTLIN_LSP_ANDROID_OUTPUT/runs"
+echo '{"allVariants": '"${KOTLIN_LSP_ANDROID_ALL_VARIANTS:-false}"'}' > "$KOTLIN_LSP_ANDROID_OUTPUT/variant-selection.json"
+rm -f "$KOTLIN_LSP_ANDROID_OUTPUT/variant-selection-old"
 echo '{"modules": [{"path": ":app", "main": {"namespace": "com.example", "resourceFolders": ["'"$PWD"'/res"]}}]}' > "$folder/modules.json"
 `
 
@@ -192,4 +195,62 @@ func TestServeUsesNewLibrariesAfterIndexing(t *testing.T) {
 	waitForFile(t, filepath.Join(folder, "workspace.json"), "{}\n")
 	receive(indexingEnded)
 	waitForFile(t, filepath.Join(folder, "workspace.json"), "new")
+}
+
+func assertRunCount(t *testing.T, rootPath string, want int) {
+	t.Helper()
+	content, err := os.ReadFile(filepath.Join(root.CacheDir(rootPath), "runs"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := strings.Count(string(content), "run"); got != want {
+		t.Errorf("Gradle ran %d times, want %d", got, want)
+	}
+}
+
+func TestConnectToOpenWorktreeLeavesSelectionToTheNextImport(t *testing.T) {
+	mainRoot := newRepo(t)
+	cacheDir := root.CacheDir(mainRoot)
+	connectOnce(t, mainRoot)
+
+	writeFile(t, filepath.Join(cacheDir, "variant-selection-old"), ":app")
+	connectOnce(t, mainRoot)
+	if err := os.Remove(filepath.Join(cacheDir, "variant-selection.json")); err != nil {
+		t.Fatal(err)
+	}
+	connectOnce(t, mainRoot)
+
+	assertRunCount(t, mainRoot, 1)
+}
+
+func TestConnectStartsImportAfterChangeOfAllVariants(t *testing.T) {
+	mainRoot := newRepo(t)
+	connectOnce(t, mainRoot)
+	writeFile(t, filepath.Join(mainRoot, ".kotlin-lsp.properties"), "all-variants=true\n")
+
+	client, _, err := connect(mainRoot)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer client.Close()
+
+	assertRunCount(t, mainRoot, 2)
+	if !client.StartsImport {
+		t.Error("the change of all-variants starts no import")
+	}
+}
+
+func TestServeSelectsVariantsAgainAfterImportWithOldSelection(t *testing.T) {
+	mainRoot := newRepo(t)
+	receive := openEditor(t, mainRoot)
+	cacheDir := root.CacheDir(mainRoot)
+	waitForFile(t, filepath.Join(cacheDir, "runs"), "run\n")
+	receive(importSucceeded)
+	time.Sleep(1500 * time.Millisecond)
+	assertRunCount(t, mainRoot, 1)
+	writeFile(t, filepath.Join(cacheDir, "variant-selection-old"), ":new")
+
+	receive(importSucceeded)
+
+	waitForFile(t, filepath.Join(cacheDir, "runs"), "run\nrun\n")
 }

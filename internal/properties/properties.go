@@ -26,6 +26,9 @@ type Properties struct {
 	JavaHome string
 	// IdleStop is the time with no client before the server stops.
 	IdleStop time.Duration
+	// AllVariants means that the import configures all Android variants, and not only the ones that
+	// the LSP uses.
+	AllVariants bool
 }
 
 const defaultIdleStop = time.Hour
@@ -89,8 +92,13 @@ func (read *Properties) add(path string) error {
 				return fmt.Errorf("%s:%d: idle-stop %q is not a duration greater than 0, like 30m or 2h", path, lineIndex+1, value)
 			}
 			read.IdleStop = idleStop
+		case "all-variants":
+			if value != "true" && value != "false" {
+				return fmt.Errorf("%s:%d: all-variants %q is not true or false", path, lineIndex+1, value)
+			}
+			read.AllVariants = value == "true"
 		default:
-			return fmt.Errorf("%s:%d: unknown key %q, the known keys are shared-server, heap, java-home, and idle-stop", path, lineIndex+1, key)
+			return fmt.Errorf("%s:%d: unknown key %q, the known keys are shared-server, heap, java-home, idle-stop, and all-variants", path, lineIndex+1, key)
 		}
 	}
 	return nil

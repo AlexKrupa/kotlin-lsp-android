@@ -6,6 +6,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/AlexKrupa/kotlin-lsp-android/internal/properties"
 )
 
 const gradleOptions = "-Dorg.gradle.isolated-projects=false"
@@ -35,7 +37,7 @@ func TestWorktreeGivesFolderVariantAndJavaHome(t *testing.T) {
 	cacheDir := t.TempDir()
 	writeVariant(t, cacheDir)
 
-	got := Worktree(cacheDir, "/zulu-21")
+	got := Worktree(cacheDir, properties.Properties{JavaHome: "/zulu-21"})
 
 	want := map[string]string{"KOTLIN_LSP_ANDROID_OUTPUT": cacheDir, "LSP_ANDROID_VARIANT": "prodDebug", "JAVA_HOME": "/zulu-21"}
 	if !maps.Equal(got, want) {
@@ -46,10 +48,33 @@ func TestWorktreeGivesFolderVariantAndJavaHome(t *testing.T) {
 func TestWorktreeOmitsMissingValues(t *testing.T) {
 	cacheDir := t.TempDir()
 
-	got := Worktree(cacheDir, "")
+	got := Worktree(cacheDir, properties.Properties{})
 
 	if want := map[string]string{"KOTLIN_LSP_ANDROID_OUTPUT": cacheDir}; !maps.Equal(got, want) {
 		t.Fatalf("Worktree = %v, want %v", got, want)
+	}
+}
+
+func TestWorktreeChangesWithSelectionAndAllVariants(t *testing.T) {
+	cacheDir := t.TempDir()
+	writeSelection := func(content string) {
+		if err := os.WriteFile(filepath.Join(cacheDir, "variant-selection.json"), []byte(content), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	writeSelection("first")
+	first := Worktree(cacheDir, properties.Properties{})
+	if again := Worktree(cacheDir, properties.Properties{}); !maps.Equal(first, again) {
+		t.Errorf("Worktree = %v, then %v with the same selection", first, again)
+	}
+
+	writeSelection("second")
+
+	if second := Worktree(cacheDir, properties.Properties{}); maps.Equal(first, second) {
+		t.Errorf("Worktree = %v with both selections", second)
+	}
+	if got := Worktree(cacheDir, properties.Properties{AllVariants: true})["KOTLIN_LSP_ANDROID_ALL_VARIANTS"]; got != "true" {
+		t.Errorf("KOTLIN_LSP_ANDROID_ALL_VARIANTS = %q, want true", got)
 	}
 }
 
@@ -63,7 +88,7 @@ func TestGradleReplacesInheritedValues(t *testing.T) {
 	cacheDir := t.TempDir()
 	writeVariant(t, cacheDir)
 
-	got := valuesOf(t, Gradle(cacheDir, "/zulu-21"))
+	got := valuesOf(t, Gradle(cacheDir, properties.Properties{JavaHome: "/zulu-21"}))
 
 	want := map[string]string{
 		"KOTLIN_LSP_ANDROID_OUTPUT": cacheDir,
@@ -83,7 +108,7 @@ func TestGradleReplacesInheritedValues(t *testing.T) {
 func TestGradleDoesNotInheritVariant(t *testing.T) {
 	t.Setenv("LSP_ANDROID_VARIANT", "stale")
 
-	got := valuesOf(t, Gradle(t.TempDir(), ""))
+	got := valuesOf(t, Gradle(t.TempDir(), properties.Properties{}))
 
 	if variant, found := got["LSP_ANDROID_VARIANT"]; found {
 		t.Fatalf("LSP_ANDROID_VARIANT = %q, want it not set", variant)

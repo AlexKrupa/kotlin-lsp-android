@@ -2,8 +2,12 @@
 
 ## Variants and resources
 
-- One variant for the whole build. `kotlin-lsp` reads one variant name. Each module cannot have a
-  different variant.
+- You can request one variant name for the whole build, not a different variant for a single module.
+- An import configures only the variants that the LSP uses. Build logic that needs another variant, for
+  example a task by its name, can fail the import. Set
+  [`all-variants=true`](config.md#root-properties) to configure all variants.
+- If the build has other build types, flavors, or variants in an IDE import than in a Gradle run from the
+  terminal, each import starts one more Gradle run.
 - A new resource that a Gradle plugin generates shows only after a build.
 - With `android.nonTransitiveRClass=false`, the `R` names from dependencies are errors in the editor.
 

@@ -51,7 +51,7 @@ abstract class FixtureBuildTest {
         tasks: List<String> = listOf("lspLibrarySources"),
     ): BuildResult {
         // AGP fails when ANDROID_SDK_ROOT and ANDROID_HOME name different SDKs.
-        val baseEnvironment = System.getenv() - setOf("LSP_ANDROID_VARIANT", "KOTLIN_LSP_GRADLE_SOURCES", "ANDROID_SDK_ROOT")
+        val baseEnvironment = System.getenv() - setOf("LSP_ANDROID_VARIANT", "KOTLIN_LSP_ANDROID_ALL_VARIANTS", "KOTLIN_LSP_GRADLE_SOURCES", "ANDROID_SDK_ROOT")
         return GradleRunner.create()
             .withProjectDir(projectDir)
             .withTestKitDir(testKitDir)
@@ -73,6 +73,7 @@ abstract class FixtureBuildTest {
         tasks: List<String> = emptyList(),
         script: File = initScript,
         gradleVersion: String = this.gradleVersion,
+        environment: Map<String, String> = emptyMap(),
     ): BuildResult {
         val pluginScript = File(tempDir, "import-plugin.gradle")
         pluginScript.writeText(
@@ -100,6 +101,7 @@ abstract class FixtureBuildTest {
             // An import has no configuration cache.
             arguments = tasks + "--no-configuration-cache",
             gradleVersion = gradleVersion,
+            environment = environment,
             script = pluginScript,
             tasks = listOf("-I", script.absolutePath, "prepareKotlinIdeaImport"),
         )

@@ -11,6 +11,7 @@ import (
 	initscript "github.com/AlexKrupa/kotlin-lsp-android/gradle"
 	"github.com/AlexKrupa/kotlin-lsp-android/internal/environment"
 	"github.com/AlexKrupa/kotlin-lsp-android/internal/lsp"
+	"github.com/AlexKrupa/kotlin-lsp-android/internal/properties"
 	"github.com/AlexKrupa/kotlin-lsp-android/internal/rclass"
 )
 
@@ -45,17 +46,17 @@ func RClassWriter(cacheDir string) *rclass.Writer {
 }
 
 // PrepareMissing deletes old jars, so no server can use cacheDir during the call.
-func PrepareMissing(root, cacheDir, javaHome string) error {
+func PrepareMissing(root, cacheDir string, read properties.Properties) error {
 	removeErr := removeOldRClasses(cacheDir)
-	if Exists(cacheDir) && exists(ModuleListFile(cacheDir)) {
+	if Exists(cacheDir) && exists(ModuleListFile(cacheDir)) && HasSelection(cacheDir, read) {
 		return errors.Join(removeErr, writeRClasses(cacheDir))
 	}
-	return errors.Join(removeErr, Prepare(root, cacheDir, javaHome))
+	return errors.Join(removeErr, Prepare(root, cacheDir, read))
 }
 
 // After a failed run, Prepare writes the R classes from the last module list.
-func Prepare(root, cacheDir, javaHome string) error {
-	return errors.Join(runTask(root, cacheDir, javaHome, "lspLibrarySources"), writeRClasses(cacheDir))
+func Prepare(root, cacheDir string, read properties.Properties) error {
+	return errors.Join(runTask(root, cacheDir, read, "lspLibrarySources"), writeRClasses(cacheDir))
 }
 
 func writeRClasses(cacheDir string) error {
@@ -89,7 +90,7 @@ func exists(path string) bool {
 
 // runTask uses a copy of the init script in cacheDir, because the server deletes its own copy after
 // each import. Gradle writes to stderr, because stdout is the LSP channel.
-func runTask(root, cacheDir, javaHome, task string) error {
+func runTask(root, cacheDir string, read properties.Properties, task string) error {
 	scriptPath, err := initscript.Write(cacheDir)
 	if err != nil {
 		return err
@@ -100,7 +101,7 @@ func runTask(root, cacheDir, javaHome, task string) error {
 	}
 	command := exec.Command(gradlew, "-q", "-I", scriptPath, task)
 	command.Dir = root
-	command.Env = environment.Gradle(cacheDir, javaHome)
+	command.Env = environment.Gradle(cacheDir, read)
 	command.Stdout = os.Stderr
 	command.Stderr = os.Stderr
 	if err := command.Run(); err != nil {
@@ -111,12 +112,12 @@ func runTask(root, cacheDir, javaHome, task string) error {
 
 // Projects gives the projects of the initialize request with the settings of the worktree. The json
 // project has no content without a workspace.json.
-func Projects(root, cacheDir, javaHome string) []lsp.Project {
+func Projects(root, cacheDir string, read properties.Properties) []lsp.Project {
 	projects := []lsp.Project{{
 		Type:     "gradle",
 		Path:     lsp.FileURI(root),
-		Env:      environment.Worktree(cacheDir, javaHome),
-		JavaHome: javaHome,
+		Env:      environment.Worktree(cacheDir, read),
+		JavaHome: read.JavaHome,
 	}}
 	if !Exists(cacheDir) {
 		return projects

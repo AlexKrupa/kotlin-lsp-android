@@ -167,7 +167,7 @@ func (worktree *Worktree) connect(read properties.Properties) (*Client, error) {
 		return nil, err
 	}
 	client := &Client{Conn: conn, cacheDir: worktree.CacheDir, serverDir: serverDir}
-	if err := client.join(environment.Worktree(worktree.CacheDir, read.JavaHome)); err != nil {
+	if err := client.join(environment.Worktree(worktree.CacheDir, read)); err != nil {
 		return nil, errors.Join(err, client.Close())
 	}
 	return client, nil

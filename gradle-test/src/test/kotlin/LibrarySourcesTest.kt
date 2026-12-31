@@ -149,7 +149,7 @@ class LibrarySourcesTest : FixtureBuildTest() {
 
         val selected = selectedVariants(outputDir)
         assertEquals("prodRelease", selected[":app"])
-        assertEquals("debug", selected[":lib"])
+        assertEquals("release", selected[":lib"])
     }
 
     @Test

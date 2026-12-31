@@ -85,18 +85,19 @@ func serve(rootPath string, clientIn io.Reader, clientOut io.Writer) error {
 	}
 	failures := make(chan struct{}, 1)
 	go reimport.Run(rootPath, sources.WorkspaceFile(root.CacheDir(rootPath)), failures)
-	return proxy.Run(clientIn, clientOut, importingClient{client, failures}, workspace)
+	return proxy.Run(clientIn, clientOut, importingClient{client, rootPath, failures}, workspace)
 }
 
 type importingClient struct {
 	*server.Client
+	rootPath string
 	failures chan<- struct{}
 }
 
 func (client importingClient) Imported(failed bool) {
 	client.Client.Imported(failed)
 	if !failed {
-		go client.useNewLibraries()
+		go client.useNewFiles()
 		return
 	}
 	select {
@@ -105,12 +106,15 @@ func (client importingClient) Imported(failed bool) {
 	}
 }
 
-func (client importingClient) useNewLibraries() {
+func (client importingClient) useNewFiles() {
 	if !client.WaitForIndexing() {
 		return
 	}
 	if err := client.UseNewLibraries(); err != nil {
 		fmt.Fprintf(os.Stderr, "kotlin-lsp-android: use the new libraries: %v\n", err)
+	}
+	if err := variant.Refresh(client.rootPath); err != nil {
+		fmt.Fprintf(os.Stderr, "kotlin-lsp-android: select the variants: %v\n", err)
 	}
 }
 
@@ -167,7 +171,10 @@ func runWarmup() error {
 	if err != nil {
 		return err
 	}
-	return warmup.Run(client, workspace)
+	if err := warmup.Run(client, workspace); err != nil {
+		return err
+	}
+	return variant.Refresh(rootPath)
 }
 
 func connect(rootPath string) (*server.Client, lsp.Workspace, error) {
@@ -184,6 +191,11 @@ func connect(rootPath string) (*server.Client, lsp.Workspace, error) {
 	clonedIndex := ""
 	if !server.Opened(cacheDir) {
 		clonedIndex = prepare(worktree, read)
+	} else if sources.AllVariantsChanged(cacheDir, read) {
+		// After an import, variant.Refresh replaces a missing or old selection.
+		if err := sources.Prepare(rootPath, cacheDir, read); err != nil {
+			fmt.Fprintf(os.Stderr, "kotlin-lsp-android: library sources: %v\n", err)
+		}
 	}
 	client, err := worktree.Connect(read)
 	if err != nil && clonedIndex != "" {
@@ -207,7 +219,7 @@ func connect(rootPath string) (*server.Client, lsp.Workspace, error) {
 	return client, lsp.Workspace{
 		Root: rootPath,
 		// Under the lock of the worktree: a later variant has no R classes yet.
-		Projects:    sources.Projects(rootPath, cacheDir, read.JavaHome),
+		Projects:    sources.Projects(rootPath, cacheDir, read),
 		IndexSource: seed.IndexSource(rootPath, cacheDir, client),
 	}, nil
 }
@@ -217,7 +229,7 @@ func connect(rootPath string) (*server.Client, lsp.Workspace, error) {
 func prepare(worktree *server.Worktree, read properties.Properties) (clonedIndex string) {
 	copied := !sources.Exists(worktree.CacheDir) && seed.CopyCache(worktree.Root, worktree.CacheDir)
 	// If this run fails, the server starts without library sources.
-	if err := sources.PrepareMissing(worktree.Root, worktree.CacheDir, read.JavaHome); err != nil {
+	if err := sources.PrepareMissing(worktree.Root, worktree.CacheDir, read); err != nil {
 		fmt.Fprintf(os.Stderr, "kotlin-lsp-android: library sources: %v\n", err)
 	}
 	// A shared server copies the index itself, see lsp.Workspace.

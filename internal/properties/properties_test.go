@@ -105,6 +105,7 @@ func TestReadRejectsInvalidFiles(t *testing.T) {
 		"heap=\n":                  `""`,
 		"java-home=/missing/jdk\n": `"/missing/jdk"`,
 		"shared-server=no\n":       `"no"`,
+		"all-variants=yes\n":       `"yes"`,
 	} {
 		root := writeProperties(t, content)
 
@@ -132,6 +133,19 @@ func TestReadParsesIdleStop(t *testing.T) {
 	}
 	if read.IdleStop != 30*time.Minute {
 		t.Fatalf("idle stop = %s, want 30m", read.IdleStop)
+	}
+}
+
+func TestReadParsesAllVariants(t *testing.T) {
+	for content, want := range map[string]bool{"": false, "all-variants=false\n": false, "all-variants=true\n": true} {
+		read, err := Read(writeProperties(t, content))
+
+		if err != nil {
+			t.Fatalf("Read(%q) returned error: %v", content, err)
+		}
+		if read.AllVariants != want {
+			t.Errorf("Read(%q): all variants = %t, want %t", content, read.AllVariants, want)
+		}
 	}
 }
 

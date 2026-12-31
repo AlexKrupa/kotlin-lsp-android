@@ -61,7 +61,7 @@ class RClassesTest : FixtureBuildTest() {
             main.folders(projectDir),
         )
         assertEquals(setOf(":app", ":lib"), modules().keys)
-        assertEquals(listOf("lib/src/debug/res", "lib/src/main/res"), sourceSet(":lib", "main").folders(projectDir))
+        assertEquals(listOf("lib/src/release/res", "lib/src/main/res"), sourceSet(":lib", "main").folders(projectDir))
     }
 
     @Test

@@ -33,7 +33,7 @@ func cloneIndex(worktree *server.Worktree, read properties.Properties) (string, 
 	}
 	initialize, err := lsp.InitializeRequest(1, lsp.Workspace{
 		Root:     worktree.Root,
-		Projects: sources.Projects(worktree.Root, worktree.CacheDir, read.JavaHome),
+		Projects: sources.Projects(worktree.Root, worktree.CacheDir, read),
 	})
 	if err != nil {
 		return "", err
