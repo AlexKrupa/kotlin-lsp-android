@@ -17,29 +17,20 @@ Without a rule, agents often use grep for Kotlin symbols. Add this rule to the i
 each Gradle project, for example `CLAUDE.local.md`. The rule works best there. In the global
 instructions, agents follow it less often.
 
-Replace `<File.kt>` with the path of a real `.kt` file of the project. Agents must be able to
-read it. Without a fixed path, agents pick a file that they cannot read, or they make up a path,
-and the call fails.
-
 ```md
 ## Kotlin navigation
 
-Use the `LSP` tool for Kotlin names that grep can mix up: common or overloaded names, `invoke`
-operators, extension functions, and names that other classes also declare. For a unique name,
-grep is fine.
+Before you rename, change, or remove a Kotlin declaration that is used in several files, or whose
+name other declarations also have, get its uses with one `LSP` `findReferences` call. To add a
+function to an interface, use `goToImplementation`. For everything else, grep is fine.
 
 - Load it first: `ToolSearch` with `select:LSP`.
-- You know only a name: `workspaceSymbol` with `query: "<Name>"`. Pass `<File.kt>` as
-  `filePath`, and `line: 1`, `character: 1`. The result also has prefix matches: pick the exact
-  name.
-- `character` must point at the first letter of the name. Get `line` and `character` from
-  `rg -n --column '<name>' <file>`.
-- At the position of the declaration: `findReferences` for uses, `goToImplementation` for
-  implementations, `incomingCalls` and `outgoingCalls` for callers and callees, `hover` for the
-  type and the signature.
-- `documentSymbol` gives the members of a file with their types. Use it before you read a whole
-  file.
-- `findReferences` gives only locations. Read the file around a line to see the call.
-- Use grep only for plain text: strings, comments, XML, and `.gradle.kts` files. The server does
-  not analyze `.gradle.kts` files.
+- `line` and `character` must point at the first letter of the name in its declaration. Get them
+  from `rg -n --column '<name>' <file>`.
+- The first result can be incomplete. If it has only the declaration or fewer files than you
+  expect, wait 10 s and call it again.
+- The result has the file and line of each use. Do not search for the name again. Print only these
+  lines, change them with one script, and compile.
+- The results do not include code of other build variants, such as `src/prod`. Search there with
+  grep.
 ```
