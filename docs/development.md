@@ -19,6 +19,7 @@ For the processes, the cache folder, and measurements, see [Architecture](archit
 | `internal/rclass/` | `R.java` files from Android resources |
 | `internal/realserver/` | Test with the real kotlin-lsp server |
 | `gradle/` | Init script and Tooling API client, embedded in the binary |
+| `bench/` | `scale.py` makes a larger copy of nowinandroid, and `bench.py` measures the binary in it. The usage is at the start of each file. |
 | `integrations/neovim/` | Neovim plugin and its tests |
 | `integrations/claude-code/`, `integrations/.claude-plugin/` | Claude Code plugin and marketplace |
 
