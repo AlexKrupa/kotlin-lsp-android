@@ -27,8 +27,6 @@ function to an interface, use `goToImplementation`. For everything else, grep is
 - Load it first: `ToolSearch` with `select:LSP`.
 - `line` and `character` must point at the first letter of the name in its declaration. Get them
   from `rg -n --column '<name>' <file>`.
-- The first result can be incomplete. If it has only the declaration or fewer files than you
-  expect, wait 10 s and call it again.
 - The result has the file and line of each use. Do not search for the name again. Print only these
   lines, change them with one script, and compile.
 - The results do not include code of other build variants, such as `src/prod`. Search there with
