@@ -199,6 +199,14 @@ androidComponents.onVariants { variant ->
 }
 `
 
+// The separate Gradle run does not count.
+const importCounter = `
+if ("lspLibrarySources" !in gradle.startParameter.taskNames) {
+    rootDir.resolve("build").mkdirs()
+    rootDir.resolve("build/imports.txt").appendText("import\n")
+}
+`
+
 const libOptIn = `
 kotlin {
     compilerOptions {
@@ -449,6 +457,29 @@ func TestRealServer(t *testing.T) {
 			waitUntil(t, line.isUnresolved)
 		})
 	})
+	t.Run("opens the sources of a new library after one Gradle run", func(t *testing.T) {
+		build := project.read(t, "app/build.gradle.kts")
+		importCount := strings.Count(project.read(t, "build/imports.txt"), "import")
+		editor.withCode(t, mainPath, "fun tracing() = androidx.tracing.Trace.isEnabled", func(line addedLine) {
+			waitUntil(t, line.isUnresolved)
+
+			project.write(t, "app/build.gradle.kts", build+"\ndependencies {\n    implementation(\"androidx.tracing:tracing:1.2.0\")\n}\n")
+
+			waited := waitUntil(t, func(t *testing.T) bool {
+				locations := editor.definitionsIn(t, mainPath, line.content, "isEnabled")
+				return len(locations) == 1 && strings.Contains(locations[0].URI, "/tracing-1.2.0-sources.jar!/")
+			})
+			t.Logf("sources of the new library after %s", waited)
+			// A second Gradle run would start 0.5 s after the change of workspace.json.
+			time.Sleep(3 * time.Second)
+			if got := strings.Count(project.read(t, "build/imports.txt"), "import") - importCount; got != 1 {
+				t.Errorf("Gradle ran %d times, want 1", got)
+			}
+		})
+		editor.skipMessages(t)
+		project.write(t, "app/build.gradle.kts", build)
+		editor.waitForImport(t)
+	})
 	t.Run("follows saved resources with no build and no restart", func(t *testing.T) {
 		record := project.serverRecord(t)
 		for _, test := range []struct{ code, path string }{
@@ -520,6 +551,14 @@ func TestRealServer(t *testing.T) {
 		editor.withCode(t, featurePath, "fun title() = R.string.feature_title", func(line addedLine) {
 			t.Logf("names of the new module %s after its import", waitUntil(t, line.isResolved))
 		})
+		waited := waitUntil(t, func(t *testing.T) bool {
+			selection, err := os.ReadFile(filepath.Join(project.cacheDir, "variant-selection.json"))
+			check(t, err)
+			_, err = os.Stat(filepath.Join(project.cacheDir, "variant-selection-old"))
+			return bytes.Contains(selection, []byte(`":feature"`)) && os.IsNotExist(err)
+		})
+		t.Logf("selection with the new module after %s", waited)
+		editor.waitForImport(t)
 		project.write(t, "settings.gradle.kts", settings)
 		editor.waitForImport(t)
 	})
@@ -612,7 +651,7 @@ func newProject(t *testing.T) project {
 	project.write(t, "app/build.gradle.kts", project.read(t, "app/build.gradle.kts")+appFolders)
 	project.write(t, "build.gradle.kts", strings.Replace(project.read(t, "build.gradle.kts"), "plugins {", `plugins {
     id("com.android.dynamic-feature") version "9.3.2" apply false
-    id("com.android.test") version "9.3.2" apply false`, 1))
+    id("com.android.test") version "9.3.2" apply false`, 1)+importCounter)
 	project.write(t, "settings.gradle.kts", project.read(t, "settings.gradle.kts")+"\ninclude(\":dynamic\", \":e2e\")\n")
 	project.write(t, "lib/build.gradle.kts", project.read(t, "lib/build.gradle.kts")+libOptIn)
 	// With KSP, the import compiles the modules.
