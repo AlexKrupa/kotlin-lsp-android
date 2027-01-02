@@ -248,6 +248,48 @@ func TestRealServer(t *testing.T) {
 	t.Run("finds library sources", func(t *testing.T) {
 		assertContains(t, editor.definition(t, mainPath, "toUri()"), "-sources.jar!/androidx/core/net/Uri.kt")
 	})
+	t.Run("describes the names in the Java files of libraries", func(t *testing.T) {
+		// The Neovim plugin reads these formats, because the definition is empty there.
+		type format struct{ before, name, pattern string }
+		const member = `^From class: \[` + "`%s`" + `\]\(command:jetbrains\.navigateToLocation\?%%5B%%22%s%%3A[^)]*%%22%%2C\d+%%2C\d+%%5D\)\n` + "```java\n(?s:.*)%s"
+		for _, test := range []struct {
+			class string
+			wants []format
+		}{
+			{"android.app.Activity", []format{
+				{"mParent.", "setRequestedOrientation", fmt.Sprintf(member, `android\.app\.Activity`, "file", `public void setRequestedOrientation\(`)},
+				{"RetentionPolicy.", "SOURCE", fmt.Sprintf(member, `java\.lang\.annotation\.RetentionPolicy`, "file", `RetentionPolicy SOURCE\(\)\n// Enum constant ordinal: 0\n`)},
+				{"Application.", "ActivityLifecycleCallbacks", "^From package: `android\\.app`\n```java\n(?s:.*)interface Application\\.ActivityLifecycleCallbacks"},
+			}},
+			{"androidx.core.app.ActivityCompat", []format{
+				{"mCallback.", "onSharedElementStart", fmt.Sprintf(member, `androidx\.core\.app\.SharedElementCallback`, "jar", `public void onSharedElementStart\(`)},
+				{"extends ", "ContextCompat", "^From package: `androidx\\.core\\.content`\n```java\n(?s:.*)public class ContextCompat"},
+				{"postponeEnterTransition(", "activity", "^```java\n(?s:.*)Activity activity\n```"},
+				{"@", "DoNotInline", "\n````java\npublic @interface DoNotInline\n````"},
+			}},
+		} {
+			editor.withCode(t, mainPath, "fun library(value: "+test.class+") = value", func(line addedLine) {
+				name := test.class[strings.LastIndex(test.class, ".")+1:] + ") = value"
+				locations := editor.definitionsIn(t, line.path, line.content, name)
+				if len(locations) != 1 {
+					t.Fatalf("definition of %s = %v, want one location", test.class, locations)
+				}
+				uri := locations[0].URI
+				content := readLibraryFile(t, uri)
+				editor.send(t, map[string]any{"method": "textDocument/didOpen", "params": map[string]any{
+					"textDocument": map[string]any{"uri": uri, "languageId": "java", "version": 1, "text": content},
+				}})
+				for _, want := range test.wants {
+					params := positionIn(t, uri, content, want.name, want.before)
+					var hover struct{ Contents struct{ Value string } }
+					check(t, json.Unmarshal(editor.request(t, "textDocument/hover", params), &hover))
+					if !regexp.MustCompile(want.pattern).MatchString(hover.Contents.Value) {
+						t.Errorf("hover of %s in %s = %q, want a match of %q", want.name, uri, hover.Contents.Value, want.pattern)
+					}
+				}
+			})
+		}
+	})
 	t.Run("uses the selected variant", func(t *testing.T) {
 		assertContains(t, editor.definition(t, mainPath, "flavorName"), "/app/src/prod/")
 	})
@@ -1053,13 +1095,20 @@ func (client *client) references(t *testing.T, path, text string) []location {
 // position returns the request parameters for the start of the last match of text.
 func (client *client) position(t *testing.T, path, content, text string) map[string]any {
 	t.Helper()
-	offset := strings.LastIndex(content, text)
+	return positionIn(t, client.uri(path), content, text, "")
+}
+
+// positionIn returns the request parameters for the last match of name directly after textBefore.
+func positionIn(t *testing.T, uri, content, name, textBefore string) map[string]any {
+	t.Helper()
+	offset := strings.LastIndex(content, textBefore+name)
 	if offset < 0 {
-		t.Fatalf("%s has no text %q", path, text)
+		t.Fatalf("%s has no text %q", uri, textBefore+name)
 	}
-	before := content[:offset]
+	before := content[:offset+len(textBefore)]
+	offset = len(before)
 	return map[string]any{
-		"textDocument": map[string]any{"uri": client.uri(path)},
+		"textDocument": map[string]any{"uri": uri},
 		"position": map[string]any{
 			"line":      strings.Count(before, "\n"),
 			"character": offset - strings.LastIndex(before, "\n") - 1,
@@ -1082,6 +1131,26 @@ func (client *client) diagnostics(t *testing.T, path string) string {
 	return string(client.request(t, "textDocument/diagnostic", map[string]any{
 		"textDocument": map[string]any{"uri": client.uri(path)},
 	}))
+}
+
+// readLibraryFile reads a source file of a folder or of a sources jar.
+func readLibraryFile(t *testing.T, uri string) string {
+	t.Helper()
+	jar, entry, found := strings.Cut(strings.TrimPrefix(uri, "jar://"), "!/")
+	if !found {
+		content, err := os.ReadFile(strings.TrimPrefix(uri, "file://"))
+		check(t, err)
+		return string(content)
+	}
+	reader, err := zip.OpenReader(jar)
+	check(t, err)
+	defer reader.Close()
+	file, err := reader.Open(entry)
+	check(t, err)
+	defer file.Close()
+	content, err := io.ReadAll(file)
+	check(t, err)
+	return string(content)
 }
 
 type addedLine struct {
