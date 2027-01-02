@@ -2,7 +2,8 @@
 -- these lookups only use them:
 -- - The server can locate a symbol in a class file although `workspace.json` gives sources for its
 --   jar, for example the Kotlin stdlib of the Gradle distribution in build logic.
--- - The server finds nothing for a jump from a library source file that it does not know.
+-- - The server finds nothing for a jump from a library source file. In a Java file, its hover still
+--   knows the class or the package of most names.
 local M = {}
 
 local extract_root = vim.fn.stdpath('cache') .. '/kotlin-lsp-android/sources'
@@ -75,6 +76,31 @@ local function open_sources(source_root)
   return directory, function(path)
     return ('jar://%s!/%s'):format(source_root, path:sub(#directory + 2))
   end
+end
+
+---@return string path of a source file, extracted if it is in a jar
+local function local_path(uri)
+  local jar_path, entry_path = uri:match('^jar://(.-)!/(.+)$')
+  if jar_path then
+    return open_sources(jar_path) .. '/' .. entry_path
+  end
+  return vim.uri_to_fname(uri)
+end
+
+---@return string[] sources jars and directories of all libraries, directories first
+function M.source_roots(root_dir)
+  local is_known = {}
+  local directories, jars = {}, {}
+  for _, source_roots in pairs(sources_by_jar(root_dir)) do
+    for _, source_root in ipairs(source_roots) do
+      if not is_known[source_root] then
+        is_known[source_root] = true
+        table.insert(vim.fn.isdirectory(source_root) == 1 and directories or jars, source_root)
+      end
+    end
+  end
+  table.sort(jars)
+  return vim.list_extend(directories, jars)
 end
 
 ---@type table<string, { mtime: integer, packages: table<string, true> }>
@@ -254,9 +280,9 @@ local function split_parameters(text)
   text = text:gsub('%->', ' returns ')
   for index = 1, #text do
     local char = text:sub(index, index)
-    if char:match('[(<%[]') then
+    if char:match('[(<%[{]') then
       depth = depth + 1
-    elseif char:match('[)>%]]') then
+    elseif char:match('[)>%]}]') then
       depth = depth - 1
     elseif char == ',' and depth == 0 then
       table.insert(parts, text:sub(start, index - 1))
@@ -394,6 +420,11 @@ local function find_document_sources(uri)
   return path:match('^(.*/sources/android%-[^/]+)/') or path:match('^(.*/gradle%-sources/gradle%-[^/]+)/') or path:match('^(.*/wrapper/dists/.-/src)/')
 end
 
+---@return boolean
+function M.is_java_library_file(uri)
+  return vim.endswith(uri, '.java') and find_document_sources(uri) ~= nil
+end
+
 -- The server finds the class files of a name, and these class files map to sources like any
 -- location from the server. The first name with a result wins.
 ---@param names string[] full or simple names
@@ -458,9 +489,7 @@ local function find_by_name(params, root_dir)
       table.insert(scopes, files)
     end
   end
-  local document_path = params.textDocument.uri:match('^jar://') and directory .. '/' .. params.textDocument.uri:match('!/(.+)$')
-    or vim.uri_to_fname(params.textDocument.uri)
-  table.insert(scopes, { document_path })
+  table.insert(scopes, { local_path(params.textDocument.uri) })
   for _, line in ipairs(lines) do
     local package_name = line:match('^package%s+([%w_.]+)') or line:match('^import%s+([%w_.]+)%.%*')
     if package_name then
@@ -487,16 +516,34 @@ local function find_by_name(params, root_dir)
   return find_in_other_libraries(full_names, params, root_dir) or {}
 end
 
+---@return lsp.Location[]?
+local function find_java_definition(hover, params, root_dir)
+  local symbol = find_symbol(params)
+  if not symbol then
+    return nil
+  end
+  local lines = vim.api.nvim_buf_get_lines(vim.uri_to_bufnr(params.textDocument.uri), 0, -1, false)
+  local source_root = assert(find_document_sources(params.textDocument.uri))
+  return require('kotlin_lsp_android.java_lookup').definition(hover, params, symbol, lines, source_root, root_dir)
+end
+
+---@param result lsp.Location|lsp.Location[]|lsp.LocationLink[]|nil
+---@return boolean
+function M.is_empty(result)
+  return result == nil or (vim.islist(result) and #result == 0)
+end
+
 ---@param result lsp.Location|lsp.Location[]|lsp.LocationLink[]|nil
 ---@param lines string[]? lines of the document, default the lines of its buffer
+---@param java { hover: lsp.Hover? }? only for a definition or a declaration in a Java library file
 ---@return lsp.Location|lsp.Location[]|lsp.LocationLink[]|nil
-function M.to_sources(result, params, root_dir, lines)
-  if result == nil or (vim.islist(result) and #result == 0) then
+function M.to_sources(result, params, root_dir, lines, java)
+  if M.is_empty(result) then
     -- The server does not analyze Gradle scripts.
     if params.textDocument.uri:match('%.gradle%.kts$') then
       return require('kotlin_lsp_android.script_lookup').definition(params, root_dir, lines) or result
     end
-    return find_by_name(params, root_dir) or result
+    return java and find_java_definition(java.hover, params, root_dir) or find_by_name(params, root_dir) or result
   end
   local symbol = find_symbol(params, lines)
   if not symbol then
@@ -510,7 +557,7 @@ function M.to_sources(result, params, root_dir, lines)
   return mapped
 end
 
--- For the lookup in Gradle scripts
+-- For the lookups in Gradle scripts and in Java library files
 M.cache_dir = cache_dir
 M.name_lookup_limit = name_lookup_limit
 M.declaration_line_count = declaration_line_count
@@ -520,5 +567,8 @@ M.search_declarations = search_declarations
 M.to_location = to_location
 M.find_in_other_libraries = find_in_other_libraries
 M.package_files = package_files
+M.local_path = local_path
+M.signature_key = signature_key
+M.split_parameters = split_parameters
 
 return M

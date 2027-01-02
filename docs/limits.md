@@ -24,6 +24,21 @@
   next lookup takes less than 0.1 s. The references do one lookup for each match of the name, for
   example 1.8 s for the 31 matches of `namespace`.
 
+## Java files of libraries
+
+- In the Java files of libraries and of the Android SDK, kotlin-lsp gives no definition. The Neovim
+  plugin finds the declaration with the hover of kotlin-lsp and a text search. In a measurement with
+  1400 uses, the jump went to the exact declaration for 99% of the uses in library jars and for 91%
+  in the SDK.
+- In the SDK, the hover is empty for hidden APIs. For a hidden member of another class, or a member
+  that is inherited from one, the jump is a name lookup. It can give several declarations or a wrong
+  one.
+- If a new kotlin-lsp version changes the format of the hover, the search goes through the enclosing
+  scopes of the file, and then the name lookup.
+- Neovim does not respond during the text search. The first jump to a type in the SDK takes
+  about 0.3 s, because it reads the package of each source file. A next jump usually takes less than
+  0.1 s.
+
 ## Searches of the whole project
 
 - The references, rename, implementations, workspace symbols, incoming calls, and subtypes wait until

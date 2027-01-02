@@ -81,6 +81,12 @@ local location_methods = {
   ['textDocument/typeDefinition'] = true,
 }
 
+-- In a Java library file, the hover gives the declaration that these methods do not find.
+local hover_methods = {
+  ['textDocument/declaration'] = true,
+  ['textDocument/definition'] = true,
+}
+
 ---@param located lsp.Location|lsp.Location[]|lsp.LocationLink[]|nil
 ---@return lsp.Location[]
 local function to_locations(located)
@@ -220,14 +226,26 @@ function M.cmd(dispatchers, config)
       end
       -- The `$/progress` end can come directly after the result, before the scheduled callback.
       local was_indexing = indexing.is_active()
-      -- The search waits for `rg` and `unzip`, which a fast event cannot do.
-      vim.schedule(function()
+      ---@param java { hover: lsp.Hover? }?
+      local function map_to_sources(java)
         local located = result
         if err == nil then
-          local ok, mapped = try_lookup(require('kotlin_lsp_android.sources').to_sources, result, params, config.root_dir)
+          local ok, mapped = try_lookup(require('kotlin_lsp_android.sources').to_sources, result, params, config.root_dir, nil, java)
           located = ok and mapped or result
         end
         on_located(err, located, was_indexing)
+      end
+      -- The search waits for `rg` and `unzip`, which a fast event cannot do.
+      vim.schedule(function()
+        local sources = require('kotlin_lsp_android.sources')
+        if err ~= nil or not hover_methods[method] or not sources.is_empty(result) or not sources.is_java_library_file(params.textDocument.uri) then
+          return map_to_sources()
+        end
+        request('textDocument/hover', { textDocument = params.textDocument, position = params.position }, function(_, hover)
+          vim.schedule(function()
+            map_to_sources({ hover = hover })
+          end)
+        end)
       end)
     end, notify_reply_callback)
   end
